@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini 用量限额悬浮监控",
+  "version": "1.1.0",
+  "description": "显示 Gemini 额度，并按模型和思考强度估算每轮用量。",
+  "permissions": ["declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["https://gemini.google.com/*"],
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "usage_frame", "enabled": true, "path": "rules.json" }]
+  },
+  "content_scripts": [{
+    "matches": ["https://gemini.google.com/*"],
+    "js": ["content.js"],
+    "run_at": "document_idle"
+  }]
+}
