@@ -43,8 +43,9 @@ jobs:
           fi
           asset="gemini-quota-monitor-v$version.zip"
           git archive --format=zip --output="$asset" HEAD:extension
-          zip -q -j "$asset" LICENSE
+          zip -q -j "$asset" LICENSE scripts/auto-update.py
           unzip -t "$asset"
+          unzip -p "$asset" auto-update.py | python3 -c 'compile(__import__("sys").stdin.read(), "auto-update.py", "exec")'
           if unzip -Z1 "$asset" | grep -E '(^|/)local-update\.json$|\.DS_Store$'; then
             echo 'Local update markers and operating-system metadata must stay out of the ZIP' >&2
             exit 1

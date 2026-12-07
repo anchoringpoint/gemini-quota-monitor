@@ -12,31 +12,23 @@
 
 ## 安装 · Edge / Chrome
 
-### 1. 下载发行 ZIP，解压到固定目录
+### 推荐安装：开启开发者模式后拖入 ZIP
 
-1. 打开 [最新 Release](https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest)，在 **Assets** 下下载 `gemini-quota-monitor-v版本号.zip`（例如 [gemini-quota-monitor-v1.4.1.zip](https://github.com/anchoringpoint/gemini-quota-monitor/releases/download/v1.4.1/gemini-quota-monitor-v1.4.1.zip)）。请跳过旁边的 **Source code (zip)** 和 **Source code (tar.gz)**。
-2. 在 Windows 资源管理器中右键 ZIP，点 **全部解压缩**。解压到打算长期保留的目录，例如 `C:\Extensions\gemini-quota-monitor`。如果没有 C 盘写入权限，可以在「文档」里固定一个扩展目录。
-3. 打开解压后的文件夹，确认这一层能直接看到 **`manifest.json`**。若解压工具多包了一层文件夹，就再进一层，找到 `manifest.json` 所在的位置。
+1. 打开 [最新 Release](https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest)，在 **Assets** 下下载 `gemini-quota-monitor-v*.zip`（例如 `gemini-quota-monitor-v1.4.1.zip`）。**请勿拖入 Source code (zip) 或 Source code (tar.gz) 源码包。**
+2. 在 Edge 地址栏输入 `edge://extensions`，打开 **开发人员模式**。在 Chrome 地址栏输入 `chrome://extensions`，打开右上角的 **开发者模式**。务必先打开这个开关，再拖文件。
+3. 在资源管理器或访达中找到下载的发行 ZIP，直接把整个 ZIP 拖到扩展管理页面的空白区域。有安装提示时按提示确认，再检查 **Gemini 用量限额悬浮监控** 是否出现在列表中并已启用。
+4. 如果拖入后无法安装，按下面的备用方式手动加载。
+
+### 备用安装：解压并加载文件夹
+
+1. 在文件管理器中解压发行 ZIP，放进以后不会移动的固定目录，例如 `C:\Extensions\gemini-quota-monitor`，也可以用「文档」下的文件夹。
+2. 打开解压后的文件夹，找到直接包含 **`manifest.json`** 的那一层。
+3. 在 Edge 打开 `edge://extensions`，开启 **开发人员模式**，点 **加载解压缩的扩展**。在 Chrome 打开 `chrome://extensions`，开启 **开发者模式**，点 **加载已解压的扩展程序**。
+4. 在文件选择窗口中选中包含 `manifest.json` 的文件夹，点 **选择文件夹**，确认扩展已启用。
 
 ![安装图解：下载 Assets 下的发行 ZIP，解压到固定目录，选择包含 manifest.json 的文件夹](docs/screenshots/install-guide.png)
 
-### 2. 在浏览器里加载解压后的文件夹
-
-**Microsoft Edge**
-
-1. 开新标签页，在地址栏输入 `edge://extensions` 并按 Enter。
-2. 打开页面上的 **开发人员模式 / Developer mode**，再点 **加载解压缩的扩展 / Load unpacked**。
-3. 在弹出的窗口里打开 `C:\Extensions\gemini-quota-monitor`（或你实际解压的目录），点 **选择文件夹**。选择的是直接包含 `manifest.json` 的那一层。
-4. 在扩展列表确认 **Gemini 用量限额悬浮监控** 已启用。
-
-**Google Chrome**
-
-1. 开新标签页，在地址栏输入 `chrome://extensions` 并按 Enter。
-2. 打开右上角的 **开发者模式 / Developer mode**，再点 **加载已解压的扩展程序 / Load unpacked**。
-3. 在弹出的窗口里打开 `C:\Extensions\gemini-quota-monitor`（或你实际解压的目录），点 **选择文件夹**。同样选直接包含 `manifest.json` 的那一层。
-4. 在扩展列表确认 **Gemini 用量限额悬浮监控** 已启用。
-
-### 3. 固定图标，刷新 Gemini
+### 固定图标，刷新 Gemini
 
 1. 点击浏览器右上角的拼图图标 **扩展程序**。Chrome 点击扩展旁的图钉，Edge 点击扩展旁的显示图标或菜单中的 **在工具栏中显示**。
 2. 打开已登录的 [Gemini 聊天页](https://gemini.google.com/app)。如果已打开该页面，按 `Ctrl+R` 刷新一次。
@@ -46,8 +38,8 @@
 
 | 现象 | 如何排查 |
 | --- | --- |
-| 清单文件缺失 / Manifest file is missing | 确认已解压发行 ZIP，选择 `manifest.json` 直接所在的目录。若误下载了源码包，可重新下载发行 ZIP。源码包需要选择其内的 `extension/` 文件夹。 |
-| 重启浏览器后扩展停用 | 打开对应的扩展管理页，检查开发者模式和扩展开关，再确认原解压目录还在原位。若文件已移动，加载新位置内含 `manifest.json` 的文件夹。单位管理的设备可能有管理员策略限制，可查看浏览器提示。 |
+| 清单文件缺失 / Manifest file is missing | 确认下载的是发行 ZIP。若使用备用安装方式，解压后选择直接包含 `manifest.json` 的文件夹。 |
+| 重启浏览器后扩展停用 | 打开对应的扩展管理页，检查开发者模式和扩展开关。手动加载过的文件夹应保留在原位，若已移动可重新加载。单位管理的设备可能有管理员策略限制，可查看浏览器提示。 |
 | 胶囊显示「查看额度 ↗」 | 点击胶囊打开当前账号的官方用量页。先确认 Gemini 已登录且官方页面能显示额度，再回聊天页用 Popup 点 **立即刷新**。若持续出现，可在 Popup 底部复制脱敏诊断信息，再填写[故障反馈表单](https://github.com/anchoringpoint/gemini-quota-monitor/issues/new?template=bug_report.yml)。 |
 
 ## 界面预览 · Screenshots
@@ -88,9 +80,13 @@
 额度来自 Gemini 官方页面。扩展每 24 小时最多向 GitHub 公开 Release API 发出一次不带凭据的版本检查，结果缓存在本机。检查失败时仍可照常使用扩展。扩展不上传聊天、额度、采样或遥测，也不保存聊天正文、账号凭据或邮箱。跨设备偏好由浏览器自己的同步功能处理。
 
 <details>
-<summary>原地热更新 · In-place updates</summary>
+<summary>如何更新版本 · In-place updates</summary>
 
-用发行 ZIP 更新原加载目录可保留扩展 ID。脚本需要 Python 3.9+。
+在带有更新脚本的发行 ZIP 解压目录运行 `python auto-update.py`。也可以在本仓库根目录运行 `python scripts/auto-update.py`。需要 Python 3.9+，无需安装第三方库或填写扩展路径。
+
+脚本只读扫描 Edge 和 Chrome 的 `Secure Preferences` 与 `Preferences`，自动找到已加载的本项目目录，从 GitHub 下载较新的发行 ZIP 并原地更新，保留扩展 ID 和设置。已经装了同版或更新版本时会跳过。
+
+如果已下载发行 ZIP，也可以手动指定加载目录：
 
 ```bash
 python scripts/install-update.py --zip gemini-quota-monitor-v1.4.1.zip --target "C:\Extensions\gemini-quota-monitor"
@@ -122,7 +118,7 @@ npx playwright install chromium
 node scripts/capture-screenshots.mjs
 ```
 
-脚本生成浅色、深色和 1280×800 总览图，以及 [440×280 商店素材](docs/screenshots/chrome-promo-440x280.png)。推送与 `extension/manifest.json` 一致的 `v` 标签后，GitHub Actions 会校验版本并从 `extension/` 打包发行 ZIP，排除本地更新标记和系统元数据。手动运行工作流可单独验证包。
+脚本生成浅色、深色和 1280×800 总览图，以及 [440×280 商店素材](docs/screenshots/chrome-promo-440x280.png)。推送与 `extension/manifest.json` 一致的 `v` 标签后，GitHub Actions 会从 `extension/` 打包发行 ZIP，将 `auto-update.py` 放在 ZIP 根目录，并排除本地更新标记和系统元数据。手动运行工作流可单独验证包。
 
 </details>
 
