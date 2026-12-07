@@ -68,8 +68,8 @@
   const effortSelector = 'thinking-level-switcher button, button[data-test-id*="thinking-level"], button[data-test-id*="thinking-effort"], button[aria-label*="thinking level" i], button[aria-label*="思考强度"], button[aria-label*="思考程度"], button[aria-label*="思考等级"], button[aria-label*="思考层级"]';
   const chatPath = /^\/(?:u\/\d+\/)?app(?:\/[^/]+)?\/?$/;
   const freshChatPath = /^\/(?:u\/\d+\/)?app\/?$/;
-  const pickerMenu = '[role="menu"], [role="listbox"], .mat-mdc-menu-panel, [data-test-id*="model-menu"], [data-test-id*="thinking-menu"]';
-  const menuOption = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], mat-option, [data-model-name], button';
+  const pickerMenu = '[role="menu"], [role="listbox"], .mat-mdc-menu-panel, .cdk-overlay-pane:has(.mat-mdc-menu-item, [role^="menuitem"]), [data-test-id*="model-menu"], [data-test-id*="thinking-menu"]';
+  const menuOption = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], mat-option, .mat-mdc-menu-item, [data-model-name], button';
 
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -247,7 +247,9 @@
     const model = modelName(label) || optionModel(control) || catalog.find((name) => label.toLowerCase().includes(name.toLowerCase())) || '未识别';
     const explicitEffort = effortName(controlLabel(effortControl())) || effortName(label);
     const remembered = chosenEffort?.model === modelKey(model) && chosenEffort.path === location.pathname ? chosenEffort.effort : '';
-    const effort = model === '自动' ? '自动' : explicitEffort || remembered || '未识别';
+    const liveEffort = model === '自动' || model === '未识别' ? '' : selectedMenuEffort();
+    if (liveEffort) chosenEffort = { model: modelKey(model), effort: liveEffort, path: location.pathname };
+    const effort = model === '自动' ? '自动' : liveEffort || explicitEffort || remembered || '未识别';
     return { model, effort };
   }
 
@@ -276,9 +278,23 @@
   }
 
   function optionEffort(node) {
-    const line = (node.innerText || node.getAttribute('aria-label') || '').trim().split('\n')[0];
-    const level = line.match(/^(?:低|中|高)(?=$|[\s·（(]|强度|強度|档|檔|快速|深度适中|超级详尽)|^(?:Low|Medium|High)\b/i)?.[0];
-    return level ? effortName(level) : '';
+    for (const label of [node.getAttribute('aria-label') || '', ...(node.innerText || '').split('\n')]) {
+      const line = label.trim().replace(/^(?:[✓✔]|check(?:_small|_circle)?\b|done\b)\s*/i, '');
+      const level = line.match(/^(?:低|中|高)(?=$|[\s·（(]|强度|強度|档|檔|快速|深度适中|超级详尽)|^(?:Low|Medium|High)\b/i)?.[0];
+      if (level) return effortName(level);
+    }
+    return '';
+  }
+
+  function selectedMenuEffort() {
+    const choices = optionsIn(visibleMenus()).filter(optionEffort);
+    if (new Set(choices.map(optionEffort)).size < 2) return '';
+    const selected = choices.filter((option) => option.matches('[aria-checked="true"], [aria-selected="true"], [data-selected="true"], .mdc-list-item--selected') ||
+      [...option.querySelectorAll('mat-icon, [data-mat-icon-name]')].some((icon) => icon.getClientRects().length &&
+        getComputedStyle(icon).visibility === 'visible' &&
+        /^(?:check(?:_small|_circle)?|done|[✓✔])$/i.test(icon.getAttribute('data-mat-icon-name') || icon.textContent.trim())));
+    const levels = new Set(selected.map(optionEffort));
+    return levels.size === 1 ? levels.values().next().value : '';
   }
 
   function visibleMenus() {
@@ -326,7 +342,7 @@
   }
 
   function thinkingTrigger(menus) {
-    return optionsIn(menus).find((node) => /^(?:思考(?:等级|等級|强度|強度|层级|層級|程度)|Thinking (?:level|effort))(?:\s|$)/i.test(controlLabel(node)));
+    return optionsIn(menus).find((node) => /^(?:思考(?:等级|等級|强度|強度|层级|層級|程度)|Thinking (?:level|effort))(?:\s|[:：]|$)/i.test(controlLabel(node)));
   }
 
   async function openThinkingMenu(trigger, menus, active) {
@@ -334,6 +350,9 @@
     const choices = () => [...new Set([...menus, ...ownedMenus(trigger), ...visibleMenus().filter((menu) => !previous.includes(menu))])]
       .filter((menu) => menu.isConnected && menu.getClientRects().length && getComputedStyle(menu).visibility === 'visible');
     const ready = () => choices().find((menu) => optionsIn([menu]).some(optionEffort));
+    trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', view: window }));
+    trigger.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse', view: window }));
+    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, view: window }));
     trigger.dispatchEvent(new MouseEvent('mouseenter', { view: window }));
     if (await waitForModel(ready, active)) return choices();
     if (!active()) return [];
@@ -1162,6 +1181,7 @@
       if (changes[modelLockKey]) {
         modelLock = lockSettings(changes[modelLockKey].newValue);
         modelRun++;
+        if (freshChatPath.test(location.pathname)) requestModelLock();
       }
       if (changes[syncSettingsKey]) applySettings(settings(changes[syncSettingsKey].newValue || {}));
       if (changes[syncPositionKey]) {
@@ -1262,12 +1282,15 @@
   render();
   void loadQuotaRecords();
   void loadPreferences().then(guarded(() => {
-    if (!document.documentElement.hasAttribute('data-gqm-model-default')) {
+    if (!document.documentElement.hasAttribute('data-gqm-model-default') || freshChatPath.test(location.pathname)) {
       document.documentElement.setAttribute('data-gqm-model-default', '');
       requestModelLock();
     }
     if (preferences.enabled) refresh();
     schedulePolling();
   }));
-  observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'aria-label', 'data-theme', 'data-color-scheme', 'style'] });
+  observer.observe(document.documentElement, {
+    childList: true, characterData: true, subtree: true, attributes: true,
+    attributeFilter: ['class', 'hidden', 'aria-label', 'aria-checked', 'aria-selected', 'data-selected', 'data-theme', 'data-color-scheme', 'style'],
+  });
 })();
