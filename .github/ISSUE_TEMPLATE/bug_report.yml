@@ -1,0 +1,28 @@
+name: 故障反馈 · Bug report
+description: 反馈扩展功能异常，并附上脱敏诊断和复现步骤。
+title: "[Bug] "
+body:
+  - type: input
+    id: browser-version
+    attributes:
+      label: 浏览器和版本
+      description: 打开 edge://version 或 chrome://version，并复制第一行显示的版本号。
+      placeholder: Microsoft Edge 142.0.0000.00（Windows 11）
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 出现问题的场景和复现步骤
+      description: 说明问题出现在何处、如何复现、实际结果和预期结果。
+      placeholder: 刷新 Gemini 聊天页后，胶囊持续显示「查看额度 ↗」。点击「立即刷新」后仍然如此。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 扩展脱敏诊断信息
+      description: 点击工具栏扩展图标，在 Popup 底部点「复制诊断信息」，检查内容后粘贴到这里。若无法复制，请填写原因。请勿粘贴聊天正文、密码或令牌。
+      render: text
+    validations:
+      required: true

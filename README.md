@@ -4,7 +4,7 @@
 <p align="center">A floating Gemini usage monitor for Chrome and Edge, with 5-hour and weekly quotas, reset countdowns, and per-turn model usage.</p>
 
 <p align="center">
-  <a href="https://github.com/anchoringpoint/gemini-quota-monitor/releases/tag/v1.4.0"><img alt="Release v1.4.0" src="https://img.shields.io/badge/Release-v1.4.0-2f855a"></a>
+  <a href="https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/anchoringpoint/gemini-quota-monitor?label=Release&color=2f855a"></a>
   <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-3367d6">
   <img alt="Zero runtime dependencies" src="https://img.shields.io/badge/Zero_Dependencies-runtime-4b5563">
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-blue"></a>
@@ -14,7 +14,7 @@
 
 ### 1. 下载发行 ZIP，解压到固定目录
 
-1. 打开 [v1.4.0 Releases](https://github.com/anchoringpoint/gemini-quota-monitor/releases/tag/v1.4.0)，在 **Assets** 下下载 [gemini-quota-monitor-v1.4.0.zip](https://github.com/anchoringpoint/gemini-quota-monitor/releases/download/v1.4.0/gemini-quota-monitor-v1.4.0.zip)。请跳过旁边的 **Source code (zip)** 和 **Source code (tar.gz)**。
+1. 打开 [最新 Release](https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest)，在 **Assets** 下下载 `gemini-quota-monitor-v版本号.zip`（例如 [gemini-quota-monitor-v1.4.1.zip](https://github.com/anchoringpoint/gemini-quota-monitor/releases/download/v1.4.1/gemini-quota-monitor-v1.4.1.zip)）。请跳过旁边的 **Source code (zip)** 和 **Source code (tar.gz)**。
 2. 在 Windows 资源管理器中右键 ZIP，点 **全部解压缩**。解压到打算长期保留的目录，例如 `C:\Extensions\gemini-quota-monitor`。如果没有 C 盘写入权限，可以在「文档」里固定一个扩展目录。
 3. 打开解压后的文件夹，确认这一层能直接看到 **`manifest.json`**。若解压工具多包了一层文件夹，就再进一层，找到 `manifest.json` 所在的位置。
 
@@ -48,7 +48,7 @@
 | --- | --- |
 | 清单文件缺失 / Manifest file is missing | 确认已解压发行 ZIP，选择 `manifest.json` 直接所在的目录。若误下载了源码包，可重新下载发行 ZIP。源码包需要选择其内的 `extension/` 文件夹。 |
 | 重启浏览器后扩展停用 | 打开对应的扩展管理页，检查开发者模式和扩展开关，再确认原解压目录还在原位。若文件已移动，加载新位置内含 `manifest.json` 的文件夹。单位管理的设备可能有管理员策略限制，可查看浏览器提示。 |
-| 胶囊显示「查看额度 ↗」 | 点击胶囊打开当前账号的官方用量页。先确认 Gemini 已登录且官方页面能显示额度，再回聊天页用 Popup 点 **立即刷新**。若持续出现，可在 Popup 底部复制脱敏诊断信息并随 Issue 提交。 |
+| 胶囊显示「查看额度 ↗」 | 点击胶囊打开当前账号的官方用量页。先确认 Gemini 已登录且官方页面能显示额度，再回聊天页用 Popup 点 **立即刷新**。若持续出现，可在 Popup 底部复制脱敏诊断信息，再填写[故障反馈表单](https://github.com/anchoringpoint/gemini-quota-monitor/issues/new?template=bug_report.yml)。 |
 
 ## 界面预览 · Screenshots
 
@@ -79,13 +79,13 @@
 | --- | --- |
 | `https://gemini.google.com/*` | 在 Gemini 页面显示胶囊，读取当前账号可见的官方用量页 |
 | `declarativeNetRequestWithHostAccess` | 匹配由 Gemini 发起的 `/usage` 或 `/u/<编号>/usage` 子框架请求，移除该响应的 `X-Frame-Options` 和 `Content-Security-Policy` 嵌入限制头 |
-| `alarms` | 开发者模式下定时检查扩展目录里的本地更新标记 |
+| `alarms` | 定时检查 GitHub 公开发行版本。在开发者模式下也检查扩展目录里的本地更新标记 |
 | `scripting` | 扩展更新后为已打开的 Gemini 标签页重新注入胶囊和 Popup 所需脚本 |
 | `storage` | 本机按账号保存额度和观测记录，浏览器仅同步设置、胶囊位置和默认模型选择等偏好 |
 | `notifications`（可选） | 用户开启后发送本机额度预警 |
 | 同源 `localStorage` | 保留兼容旧版的本地缓存和采样记录，协同同源标签页同步 |
 
-扩展只请求 Gemini 官方页面，不调用第三方服务，不上传聊天、额度、采样或遥测，不保存聊天正文、账号凭据或邮箱。跨设备偏好由浏览器自己的同步功能处理。
+额度来自 Gemini 官方页面。扩展每 24 小时最多向 GitHub 公开 Release API 发出一次不带凭据的版本检查，结果缓存在本机。检查失败时仍可照常使用扩展。扩展不上传聊天、额度、采样或遥测，也不保存聊天正文、账号凭据或邮箱。跨设备偏好由浏览器自己的同步功能处理。
 
 <details>
 <summary>原地热更新 · In-place updates</summary>
@@ -93,7 +93,7 @@
 用发行 ZIP 更新原加载目录可保留扩展 ID。脚本需要 Python 3.9+。
 
 ```bash
-python scripts/install-update.py --zip gemini-quota-monitor-v1.4.0.zip --target "C:\Extensions\gemini-quota-monitor"
+python scripts/install-update.py --zip gemini-quota-monitor-v1.4.1.zip --target "C:\Extensions\gemini-quota-monitor"
 ```
 
 安装器最后写入 `local-update.json`。浏览器运行且扩展启用时，支持热更新的版本约每分钟检查一次。首次从 1.1.0 升级时需要手动重载扩展，从 1.2.x 首次接管旧胶囊时需要刷新对应的 Gemini 标签页。之后的受支持版本会尝试直接接回已打开的页面。

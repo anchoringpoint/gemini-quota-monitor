@@ -165,3 +165,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'sync') void showSettings();
 });
 void initialize().catch(() => showState(null));
+
+document.getElementById('extension-version').textContent = `v${chrome.runtime.getManifest().version}`;
+void chrome.runtime.sendMessage({ type: 'gqm:release-status' }).then((tag) => {
+  if (!tag) return;
+  const notice = document.getElementById('release-notice');
+  notice.textContent = `发现新版 ${tag} ↗`;
+  notice.hidden = false;
+}).catch(() => {});

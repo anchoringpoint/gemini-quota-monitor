@@ -27,6 +27,9 @@
     .muted { color: color-mix(in srgb, CanvasText 68%, Canvas); font-size: 11px; }
     #copy-info { border: 0; padding: 0; margin-top: 6px; text-decoration: underline; }
     #diagnostic-text { box-sizing: border-box; width: 100%; margin-top: 6px; min-height: 68px; }
+    .release-info { margin-top: 8px; }
+    #release-notice { color: light-dark(#356d56, #abd7c4); text-decoration: none; }
+    #release-notice:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -62,6 +65,9 @@
         <a href="https://github.com/anchoringpoint/gemini-quota-monitor" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
       <button class="muted" id="copy-info" type="button">复制诊断信息</button>
       <textarea id="diagnostic-text" aria-label="脱敏诊断信息" readonly hidden></textarea>
+      <div class="line muted release-info"><span id="extension-version"></span>
+        <a id="release-notice" href="https://github.com/anchoringpoint/gemini-quota-monitor/releases" target="_blank" rel="noopener noreferrer" hidden></a>
+      </div>
     </footer>
   </main>
   <script src="popup.js"></script>

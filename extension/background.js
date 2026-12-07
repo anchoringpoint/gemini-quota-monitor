@@ -1,9 +1,40 @@
 'use strict';
 
 const updateAlarm = 'gemini-local-update';
+const releaseAlarm = 'gemini-release-check';
+const releaseKey = 'gqm:latest-release';
+const releaseInterval = 24 * 60 * 60 * 1000;
+const releaseEndpoint = 'https://api.github.com/repos/anchoringpoint/gemini-quota-monitor/releases/latest';
 const badgeKey = 'gqm:badge-enabled';
 const quotaPrefix = 'gqm:quota:';
 const attachTasks = new Map();
+let releaseCheck;
+
+function checkLatestRelease() {
+  if (releaseCheck) return releaseCheck;
+  releaseCheck = (async () => {
+    const stored = (await chrome.storage.local.get(releaseKey))[releaseKey] || {};
+    const checkedAt = Date.now();
+    if (Number.isFinite(stored.checkedAt) && checkedAt - stored.checkedAt < releaseInterval) return stored.tag || '';
+    // Record attempts as well as successes, so failures and worker restarts do not cause retries.
+    await chrome.storage.local.set({ [releaseKey]: { ...stored, checkedAt } });
+    try {
+      const response = await fetch(releaseEndpoint, {
+        mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000),
+      });
+      if (!response.ok) return stored.tag || '';
+      const { tag_name: tag } = await response.json();
+      if (typeof tag !== 'string' || !/^v\d{1,5}\.\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/.test(tag)) return stored.tag || '';
+      await chrome.storage.local.set({ [releaseKey]: { checkedAt, tag } });
+      return tag;
+    } catch { return stored.tag || ''; }
+  })().catch(() => '').finally(() => { releaseCheck = undefined; });
+  return releaseCheck;
+}
+
+async function ensureReleaseAlarm() {
+  if (!await chrome.alarms.get(releaseAlarm)) await chrome.alarms.create(releaseAlarm, { periodInMinutes: 24 * 60 });
+}
 
 async function ensureAlarm() {
   if ((await chrome.management.getSelf()).installType !== 'development') return;
@@ -36,6 +67,7 @@ async function readLocal(file) {
 }
 
 chrome.alarms.onAlarm.addListener(async ({ name }) => {
+  if (name === releaseAlarm) { await checkLatestRelease(); return; }
   if (name !== updateAlarm) return;
   try {
     const marker = await readLocal('local-update.json');
@@ -47,12 +79,18 @@ chrome.alarms.onAlarm.addListener(async ({ name }) => {
 
 chrome.runtime.onInstalled.addListener(ensureAlarm);
 chrome.runtime.onInstalled.addListener(() => {
+  void checkLatestRelease();
   void chrome.tabs.query({ url: 'https://gemini.google.com/*' }).then((tabs) => Promise.all(tabs.map((tab) => attachTab(tab.id)))).catch(() => {});
 });
 chrome.runtime.onStartup.addListener(ensureAlarm);
 void ensureAlarm();
+void ensureReleaseAlarm().catch(() => {});
 
 chrome.runtime.onMessage.addListener((request, sender, respond) => {
+  if (request?.type === 'gqm:release-status' && sender.url === chrome.runtime.getURL('popup.html')) {
+    checkLatestRelease().then((tag) => respond(newer(tag.slice(1), chrome.runtime.getManifest().version) ? tag : ''));
+    return true;
+  }
   if (request?.type === 'gqm:attach' && sender.url === chrome.runtime.getURL('popup.html')) {
     attachTab(request.tabId).then(respond, () => respond(false));
     return true;
