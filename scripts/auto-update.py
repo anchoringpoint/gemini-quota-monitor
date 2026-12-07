@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+from shutil import copyfile
 import sys
 from tempfile import TemporaryDirectory, gettempdir
 from urllib.parse import urlsplit
@@ -21,6 +22,8 @@ REPO = 'anchoringpoint/gemini-quota-monitor'
 SITE = 'https://gemini.google.com/*'
 ARCHIVE_LIMIT = 16 * 1024 * 1024
 RESERVED = re.compile(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', re.I)
+HOST = 'com.anchoringpoint.gemini_quota_monitor'
+EXTENSION_ID = re.compile(r'[a-p]{32}')
 
 
 def version(value):
@@ -72,7 +75,7 @@ def is_install_directory(target, roots):
     return True
 
 
-def find_installations(roots):
+def find_installations(roots, ids=None, extension_id=None):
     found = {}
     roots = [root.resolve() for root in roots]
     for root in roots:
@@ -85,7 +88,9 @@ def find_installations(roots):
                         entries.update(settings)
                 except (OSError, ValueError, AttributeError):
                     continue
-            for info in entries.values():
+            for entry_id, info in entries.items():
+                if extension_id is not None and entry_id != extension_id:
+                    continue
                 if not isinstance(info, dict) or info.get('location') != 4 or not isinstance(info.get('path'), str):
                     continue
                 registered = info.get('manifest')
@@ -102,6 +107,8 @@ def find_installations(roots):
                     if is_project_manifest(manifest):
                         version(manifest['version'])
                         found[target] = manifest['version']
+                        if ids is not None and EXTENSION_ID.fullmatch(entry_id):
+                            ids.add(entry_id)
                 except (OSError, ValueError, KeyError, RuntimeError, TypeError):
                     continue
     return found
@@ -236,20 +243,20 @@ def update(zip_path, target, expected_version=None):
     return manifest_version
 
 
-def auto_update():
-    found = find_installations(browser_roots())
+def auto_update(extension_id=None, report=print):
+    found = find_installations(browser_roots(), extension_id=extension_id)
     if not found:
-        print('未找到已在 Edge / Chrome 加载的 Gemini Quota Monitor。')
-        return 1
+        report('未找到已在 Edge / Chrome 加载的 Gemini Quota Monitor。')
+        return 1, 'not-found'
     latest, asset = latest_release()
     pending = []
     for target, current in found.items():
         if version(current) >= version(latest):
-            print(f'跳过 {target}（已安装 v{current}，发行版 v{latest}）')
+            report(f'跳过 {target}（已安装 v{current}，发行版 v{latest}）')
         else:
             pending.append(target)
     if not pending:
-        return 0
+        return 0, 'current'
     archive = download(asset['browser_download_url'], {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}, ARCHIVE_LIMIT)
     if asset.get('digest') and asset['digest'] != f'sha256:{sha256(archive).hexdigest()}':
         raise ValueError('The downloaded ZIP does not match its GitHub checksum')
@@ -257,23 +264,97 @@ def auto_update():
     for target in pending:
         try:
             installed = update(BytesIO(archive), target, expected_version=latest)
-            print(f'已更新 {target} 至 v{installed}。已启用热重载的浏览器通常约 1 分钟内生效。')
+            report(f'已更新 {target} 至 v{installed}。已启用热重载的浏览器通常约 1 分钟内生效。')
         except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
             failures += 1
-            print(f'更新失败：{target}：{error}', file=sys.stderr)
-    return int(bool(failures))
+            report(f'更新失败：{target}：{error}')
+    return (1, 'failed') if failures else (0, 'updated')
+
+
+def register_host(enable):
+    if sys.platform != 'win32':
+        raise ValueError('Popup updates currently require Windows')
+    import winreg
+
+    keys = [f'Software\\{browser}\\NativeMessagingHosts\\{HOST}' for browser in (r'Microsoft\Edge', r'Google\Chrome')]
+    if not enable:
+        for key in keys:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+            except FileNotFoundError:
+                pass
+        print('已取消注册浏览器更新助手。')
+        return
+
+    ids = set()
+    find_installations(browser_roots(), ids=ids)
+    if not ids:
+        raise ValueError('Install the unpacked extension in Edge or Chrome before registering the updater')
+    directory = Path(os.environ['LOCALAPPDATA']) / 'GeminiQuotaMonitor' / 'updater'
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / 'auto-update.py'
+    if Path(__file__).resolve() != script.resolve():
+        copyfile(__file__, script)
+    python = Path(sys.executable).resolve()
+    if sys.prefix != sys.base_prefix:
+        py_name = 'python.exe'
+        base = Path(sys.base_prefix) / py_name
+        if base.is_file():
+            python = base
+    launcher = directory / 'launch.cmd'
+    executable = str(python).replace('%', '%%')
+    launcher.write_text(f'@echo off\nsetlocal DisableDelayedExpansion\nchcp 65001 >nul\n"{executable}" -I "%~dp0auto-update.py" --native-host "%~1"\n', encoding='utf-8')
+    manifest = directory / f'{HOST}.json'
+    manifest.write_text(json.dumps({
+        'name': HOST, 'description': 'Gemini Quota Monitor release updater', 'path': str(launcher),
+        'type': 'stdio', 'allowed_origins': [f'chrome-extension://{extension_id}/' for extension_id in sorted(ids)],
+    }, indent=2), encoding='utf-8')
+    for key in keys:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as handle:
+            winreg.SetValueEx(handle, '', 0, winreg.REG_SZ, str(manifest))
+    print('已注册更新助手。现在可在扩展菜单点击「一键更新」。')
+
+
+def serve_host(origin, source, sink):
+    match = re.fullmatch(r'chrome-extension://([a-p]{32})/', origin)
+    header = source.read(4)
+    if not match or len(header) != 4:
+        return
+    size = int.from_bytes(header, sys.byteorder)
+    if not 0 < size <= 512:
+        return
+    status = 'failed'
+    try:
+        if json.loads(source.read(size)) == {'action': 'update'}:
+            _, status = auto_update(match[1], report=lambda message: None)
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile):
+        pass
+    reply = json.dumps({'status': status}).encode('utf-8')
+    sink.write(len(reply).to_bytes(4, sys.byteorder) + reply)
+    sink.flush()
 
 
 if __name__ == '__main__':
+    if len(sys.argv) >= 3 and sys.argv[1] == '--native-host':
+        serve_host(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
+        sys.exit()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--zip', type=Path, help='Release ZIP with manifest.json at its root')
     parser.add_argument('--target', type=Path, help='Directory of the already loaded extension')
+    setup = parser.add_mutually_exclusive_group()
+    setup.add_argument('--enable-browser-updates', action='store_true', help='Register the Windows browser updater')
+    setup.add_argument('--disable-browser-updates', action='store_true', help='Unregister the Windows browser updater')
     args = parser.parse_args()
     if bool(args.zip) != bool(args.target):
         parser.error('--zip and --target must be provided together')
+    if args.zip and (args.enable_browser_updates or args.disable_browser_updates):
+        parser.error('Browser updater registration must run separately')
     try:
+        if args.enable_browser_updates or args.disable_browser_updates:
+            register_host(args.enable_browser_updates)
+            sys.exit(0)
         if args.zip is None:
-            sys.exit(auto_update())
+            sys.exit(auto_update()[0])
         installed = update(args.zip, args.target)
     except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
         parser.exit(1, f'Update failed: {error}\n')

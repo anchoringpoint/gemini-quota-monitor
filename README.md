@@ -14,7 +14,7 @@
 
 ### 推荐安装：开启开发者模式后拖入 ZIP
 
-1. 打开 [最新 Release](https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest)，在 **Assets** 下下载 `gemini-quota-monitor-v*.zip`（例如 `gemini-quota-monitor-v1.4.1.zip`）。**请勿拖入 Source code (zip) 或 Source code (tar.gz) 源码包。**
+1. 打开 [最新 Release](https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest)，在 **Assets** 下下载 `gemini-quota-monitor-v*.zip`（例如 `gemini-quota-monitor-v1.4.2.zip`）。**请勿拖入 Source code (zip) 或 Source code (tar.gz) 源码包。**
 2. 在 Edge 地址栏输入 `edge://extensions`，打开 **开发人员模式**。在 Chrome 地址栏输入 `chrome://extensions`，打开右上角的 **开发者模式**。务必先打开这个开关，再拖文件。
 3. 在资源管理器或访达中找到下载的发行 ZIP，直接把整个 ZIP 拖到扩展管理页面的空白区域。有安装提示时按提示确认，再检查 **Gemini 用量限额悬浮监控** 是否出现在列表中并已启用。
 4. 如果拖入后无法安装，按下面的备用方式手动加载。
@@ -75,12 +75,18 @@
 | `scripting` | 扩展更新后为已打开的 Gemini 标签页重新注入胶囊和 Popup 所需脚本 |
 | `storage` | 本机按账号保存额度和观测记录，浏览器仅同步设置、胶囊位置和默认模型选择等偏好 |
 | `notifications`（可选） | 用户开启后发送本机额度预警 |
+| `nativeMessaging`（可选） | 在 Windows 点击「一键更新」时连接已注册的本地更新助手 |
 | 同源 `localStorage` | 保留兼容旧版的本地缓存和采样记录，协同同源标签页同步 |
 
 额度来自 Gemini 官方页面。扩展每 24 小时最多向 GitHub 公开 Release API 发出一次不带凭据的版本检查，结果缓存在本机。检查失败时仍可照常使用扩展。扩展不上传聊天、额度、采样或遥测，也不保存聊天正文、账号凭据或邮箱。跨设备偏好由浏览器自己的同步功能处理。
 
+<a id="browser-updates"></a>
 <details>
 <summary>如何更新版本 · In-place updates</summary>
+
+**Windows 一键更新。** 在 v1.4.2 或更新的发行 ZIP 解压目录运行一次 `python auto-update.py --enable-browser-updates`。如果从源码安装，在仓库根目录运行 `python scripts/auto-update.py --enable-browser-updates`。然后打开扩展菜单，点击「一键更新」，首次点击时允许连接本地更新助手。
+
+注册写入当前 Windows 用户的 Native Messaging 设置，无需管理员权限。助手仅接受已识别的本项目扩展发起的更新请求，下载来自本项目 GitHub Releases 的发行包。如果后来换了加载目录或在另一浏览器安装，可重新运行注册命令。要取消注册，执行同一脚本加 `--disable-browser-updates`。
 
 在带有更新脚本的发行 ZIP 解压目录运行 `python auto-update.py`。也可以在本仓库根目录运行 `python scripts/auto-update.py`。需要 Python 3.9+，无需安装第三方库或填写扩展路径。
 
@@ -89,7 +95,7 @@
 如果已下载发行 ZIP，也可以手动指定加载目录：
 
 ```bash
-python scripts/install-update.py --zip gemini-quota-monitor-v1.4.1.zip --target "C:\Extensions\gemini-quota-monitor"
+python scripts/install-update.py --zip gemini-quota-monitor-v1.4.2.zip --target "C:\Extensions\gemini-quota-monitor"
 ```
 
 安装器最后写入 `local-update.json`。浏览器运行且扩展启用时，支持热更新的版本约每分钟检查一次。首次从 1.1.0 升级时需要手动重载扩展，从 1.2.x 首次接管旧胶囊时需要刷新对应的 Gemini 标签页。之后的受支持版本会尝试直接接回已打开的页面。

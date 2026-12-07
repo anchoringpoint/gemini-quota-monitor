@@ -167,6 +167,33 @@ chrome.storage.onChanged.addListener((changes, area) => {
 void initialize().catch(() => showState(null));
 
 document.getElementById('extension-version').textContent = `v${chrome.runtime.getManifest().version}`;
+const updateButton = document.getElementById('run-update');
+const updateStatus = document.getElementById('update-status');
+void Promise.all([chrome.runtime.getPlatformInfo(), chrome.management.getSelf()]).then(([platform, extension]) => {
+  document.getElementById('local-updater').hidden = platform.os !== 'win' || extension.installType !== 'development';
+}).catch(() => {});
+
+updateButton.addEventListener('click', async () => {
+  updateButton.disabled = true;
+  updateStatus.textContent = '正在检查并更新…';
+  try {
+    if (!await chrome.permissions.request({ permissions: ['nativeMessaging'] })) {
+      updateStatus.textContent = '允许连接本地更新助手后即可使用。';
+      return;
+    }
+    const status = await chrome.runtime.sendMessage({ type: 'gqm:native-update' });
+    updateStatus.textContent = {
+      current: '当前已是最新版。',
+      updated: '已更新文件，扩展将在约 1 分钟内重载。',
+      setup: '请先运行首次设置，注册本地更新助手。',
+      'not-found': '未找到此扩展的已加载目录，请重新运行首次设置。',
+    }[status] || '更新失败，可稍后重试或从 Releases 手动更新。';
+  } catch {
+    updateStatus.textContent = '更新失败，可稍后重试或从 Releases 手动更新。';
+  } finally {
+    updateButton.disabled = false;
+  }
+});
 void chrome.runtime.sendMessage({ type: 'gqm:release-status' }).then((tag) => {
   if (!tag) return;
   const notice = document.getElementById('release-notice');

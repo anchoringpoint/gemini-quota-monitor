@@ -69,7 +69,7 @@
   const chatPath = /^\/(?:u\/\d+\/)?app(?:\/[^/]+)?\/?$/;
   const freshChatPath = /^\/(?:u\/\d+\/)?app\/?$/;
   const pickerMenu = '[role="menu"], [role="listbox"], .mat-mdc-menu-panel, [data-test-id*="model-menu"], [data-test-id*="thinking-menu"]';
-  const menuOption = '[role="menuitem"], [role="menuitemradio"], [role="option"], mat-option, [data-model-name], button';
+  const menuOption = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], mat-option, [data-model-name], button';
 
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -236,12 +236,17 @@
     return visible(modelSelector) || fallback;
   }
 
+  function effortControl() {
+    return [...document.querySelectorAll(effortSelector)]
+      .find((button) => !button.closest(pickerMenu) && button.getClientRects().length && getComputedStyle(button).visibility === 'visible');
+  }
+
   function configuration(editor) {
     const control = modelControl(editor);
     const label = controlLabel(control);
     const model = modelName(label) || optionModel(control) || catalog.find((name) => label.toLowerCase().includes(name.toLowerCase())) || '未识别';
-    const explicitEffort = effortName(controlLabel(visible(effortSelector))) || effortName(label);
-    const remembered = chosenEffort?.model === model && chosenEffort.path === location.pathname ? chosenEffort.effort : '';
+    const explicitEffort = effortName(controlLabel(effortControl())) || effortName(label);
+    const remembered = chosenEffort?.model === modelKey(model) && chosenEffort.path === location.pathname ? chosenEffort.effort : '';
     const effort = model === '自动' ? '自动' : explicitEffort || remembered || '未识别';
     return { model, effort };
   }
@@ -267,12 +272,12 @@
     const label = (explicit || node.getAttribute('aria-label') || node.innerText || '').trim();
     const line = label.split('\n')[0].trim().replace(/\s+(?:·\s*)?(?:低|中|高|low|medium|high)$/i, '');
     if (!line) return '';
-    return modelName(line) || (explicit && explicit.length <= 64 ? explicit : /^Gemini [A-Za-z0-9][A-Za-z0-9 .+-]{1,50}$/.test(line) ? line : modelName(label));
+    return modelName(line) || (explicit && explicit.length <= 64 ? explicit : /^Gemini [A-Za-z0-9][A-Za-z0-9 .+-]{1,50}$/.test(line) ? line : modelName(node.innerText || label));
   }
 
   function optionEffort(node) {
     const line = (node.innerText || node.getAttribute('aria-label') || '').trim().split('\n')[0];
-    const level = line.match(/^(?:低|中|高)(?=$|[\s·（(]|强度|档)|^(?:Low|Medium|High)\b/i)?.[0];
+    const level = line.match(/^(?:低|中|高)(?=$|[\s·（(]|强度|強度|档|檔|快速|深度适中|超级详尽)|^(?:Low|Medium|High)\b/i)?.[0];
     return level ? effortName(level) : '';
   }
 
@@ -307,17 +312,33 @@
     return null;
   }
 
-  async function openPicker(control, active) {
+  async function openPicker(control, active, parentMenus = []) {
     if (!control || !active()) return [];
     const own = ownedMenus(control);
     if (own.length) return own;
     const previous = visibleMenus();
-    if (previous.length) return [];
+    if (previous.some((menu) => !parentMenus.includes(menu))) return [];
     control.click();
     return (await waitForModel(() => {
       const menus = [...new Set([...ownedMenus(control), ...visibleMenus().filter((node) => !previous.includes(node))])];
       return optionsIn(menus).length ? menus : null;
     }, active)) || [];
+  }
+
+  function thinkingTrigger(menus) {
+    return optionsIn(menus).find((node) => /^(?:思考(?:等级|等級|强度|強度|层级|層級|程度)|Thinking (?:level|effort))(?:\s|$)/i.test(controlLabel(node)));
+  }
+
+  async function openThinkingMenu(trigger, menus, active) {
+    const previous = visibleMenus();
+    const choices = () => [...new Set([...menus, ...ownedMenus(trigger), ...visibleMenus().filter((menu) => !previous.includes(menu))])]
+      .filter((menu) => menu.isConnected && menu.getClientRects().length && getComputedStyle(menu).visibility === 'visible');
+    const ready = () => choices().find((menu) => optionsIn([menu]).some(optionEffort));
+    trigger.dispatchEvent(new MouseEvent('mouseenter', { view: window }));
+    if (await waitForModel(ready, active)) return choices();
+    if (!active()) return [];
+    trigger.click();
+    return await waitForModel(ready, active) ? choices() : [];
   }
 
   function requestModelLock() {
@@ -359,19 +380,31 @@
         if (!active() || matches()) return;
         if (!target.effort) { await pause(180); continue; }
         const currentPicker = modelControl(editor());
-        const effortPicker = visible(effortSelector) || currentPicker;
-        let menus = visibleMenus();
-        if (!optionsIn(menus).some(optionEffort)) menus = await openPicker(effortPicker, active);
+        const effortPicker = effortControl() || currentPicker;
+        const visibleBefore = visibleMenus();
+        let menus = visibleBefore.some((menu) => optionsIn([menu]).some(optionEffort)) ? visibleBefore : await openPicker(effortPicker, active);
         if (!active()) return;
         if (!optionsIn(menus).some(optionEffort)) {
-          const row = optionsIn(menus).find((node) => modelKey(optionModel(node)) === modelKey(target.model));
-          if (row) row.click();
+          const trigger = thinkingTrigger(menus);
+          if (trigger) {
+            const submenu = await openThinkingMenu(trigger, menus, active);
+            if (submenu.length) menus = submenu;
+          } else {
+            const row = optionsIn(menus).find((node) => modelKey(optionModel(node)) === modelKey(target.model));
+            if (row) {
+              const submenu = await openPicker(row, active, menus);
+              menus = [...menus, ...submenu];
+            }
+          }
         }
-        const choice = await waitForModel(() => optionsIn([...new Set([...menus.filter((node) => node.isConnected), ...ownedMenus(effortPicker), ...ownedMenus(currentPicker)])])
-          .find((node) => optionEffort(node) === target.effort), active);
+        const choice = optionsIn(menus).find((node) => optionEffort(node) === target.effort);
         if (!active()) return;
         if (choice) {
           choice.click();
+          if (await waitForModel(() => !choice.getClientRects().length || choice.getAttribute('aria-checked') === 'true' ||
+            choice.getAttribute('aria-selected') === 'true', active)) {
+            chosenEffort = { model: modelKey(target.model), effort: target.effort, path: initialPath };
+          }
           if (await waitForModel(matches, active)) return;
         } else if (menus.length && effortPicker?.getAttribute('aria-expanded') === 'true') effortPicker.click();
         await pause(180);
@@ -1022,14 +1055,14 @@
     if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
       startTurn(visible(editorSelector));
     }
-    const option = event.target.closest?.('[role="menuitemradio"], [role="option"], [role="menuitem"], [data-test-id*="thinking-level"], [data-test-id*="thinking-effort"]');
-    if (!option || option.matches('button[aria-haspopup]')) return;
+    const option = event.target.closest?.(menuOption);
+    if (!option?.closest(pickerMenu) || option.matches('button[aria-haspopup]')) return;
     const label = controlLabel(option);
     const isEffort = option.matches('[data-test-id*="thinking-"]') || /^(?:低|中|高|标准|標準|扩展|延伸|深度|Low|Medium|High|Standard|Extended|Deep)(?:\s|$|强度|強度)/i.test(label);
-    const effort = isEffort && effortName(label);
-    if (effort) {
+    const effort = optionEffort(option) || (isEffort && effortName(label));
+    if (effort && event.isTrusted) {
       const model = configuration(visible(editorSelector)).model;
-      chosenEffort = { model, effort, path: location.pathname };
+      chosenEffort = { model: modelKey(model), effort, path: location.pathname };
     } else if (modelName(label)) {
       chosenEffort = null;
     }

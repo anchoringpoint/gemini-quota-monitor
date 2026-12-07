@@ -9,6 +9,24 @@ const badgeKey = 'gqm:badge-enabled';
 const quotaPrefix = 'gqm:quota:';
 const attachTasks = new Map();
 let releaseCheck;
+let updateTask;
+
+function runNativeUpdate() {
+  if (updateTask) return updateTask;
+  updateTask = new Promise((resolve) => {
+    const port = chrome.runtime.connectNative('com.anchoringpoint.gemini_quota_monitor');
+    port.onDisconnect.addListener(() => {
+      const error = chrome.runtime.lastError?.message || '';
+      resolve(/not found|not registered|access.*forbidden/i.test(error) ? 'setup' : 'failed');
+    });
+    port.onMessage.addListener((reply) => {
+      resolve(['current', 'updated', 'not-found'].includes(reply?.status) ? reply.status : 'failed');
+      port.disconnect();
+    });
+    port.postMessage({ action: 'update' });
+  }).catch(() => 'failed').finally(() => { updateTask = undefined; });
+  return updateTask;
+}
 
 function checkLatestRelease() {
   if (releaseCheck) return releaseCheck;
@@ -87,6 +105,10 @@ void ensureAlarm();
 void ensureReleaseAlarm().catch(() => {});
 
 chrome.runtime.onMessage.addListener((request, sender, respond) => {
+  if (request?.type === 'gqm:native-update' && sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL('popup.html')) {
+    runNativeUpdate().then(respond);
+    return true;
+  }
   if (request?.type === 'gqm:release-status' && sender.url === chrome.runtime.getURL('popup.html')) {
     checkLatestRelease().then((tag) => respond(newer(tag.slice(1), chrome.runtime.getManifest().version) ? tag : ''));
     return true;
