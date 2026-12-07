@@ -1,0 +1,56 @@
+{
+  "@context": [
+    "https://w3id.org/codemeta/3.0",
+    {
+      "schema": "https://schema.org/"
+    }
+  ],
+  "@type": "SoftwareSourceCode",
+  "name": "gemini-quota-monitor",
+  "description": "Chrome / Edge 上的 Gemini 额度监控扩展，在对话页显示 5 小时和每周额度、重置倒计时及每轮消耗估计。",
+  "softwareVersion": "1.4.4",
+  "operatingSystem": "Windows, macOS, Linux",
+  "applicationCategory": "UtilitiesApplication",
+  "softwareRequirements": "Chrome / Edge（Chromium MV3）",
+  "license": "https://spdx.org/licenses/MIT.html",
+  "url": "https://anchoringpoint.github.io/gemini-quota-monitor/",
+  "downloadUrl": "https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest",
+  "codeRepository": "https://github.com/anchoringpoint/gemini-quota-monitor",
+  "programmingLanguage": "JavaScript",
+  "keywords": [
+    "gemini",
+    "google-gemini",
+    "quota",
+    "usage-monitor",
+    "manifest-v3",
+    "chrome-extension",
+    "edge-extension",
+    "zero-dependency"
+  ],
+  "schema:featureList": [
+    "MV3 declarativeNetRequest 配合同源隐藏框架，读完即移除，不新开标签页",
+    "在对话页显示官方 5 小时和每周（7 天）额度及重置倒计时",
+    "用 DOM API 创建元素并读文本，可在 Gemini 的策略下运行",
+    "原生 MV3 扩展，零 npm 运行时依赖"
+  ],
+  "schema:additionalProperty": [
+    {
+      "@type": "schema:PropertyValue",
+      "name": "发行 ZIP",
+      "value": 43986,
+      "unitText": "byte"
+    },
+    {
+      "@type": "schema:PropertyValue",
+      "name": "每次刷新新开的标签页",
+      "value": 0,
+      "unitText": "tab"
+    },
+    {
+      "@type": "schema:PropertyValue",
+      "name": "周额度窗口",
+      "value": 7,
+      "unitText": "day"
+    }
+  ]
+}

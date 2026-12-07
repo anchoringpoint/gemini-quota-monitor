@@ -3,6 +3,15 @@
 <p align="center">在 Gemini 对话页右上角查看 5 小时和每周额度、重置倒计时及每轮模型消耗。</p>
 <p align="center">A floating Gemini usage monitor for Chrome and Edge, with 5-hour and weekly quotas, reset countdowns, and per-turn model usage.</p>
 
+## 核心方案对比
+
+| 比较维度 | Gemini Quota Monitor | 油猴脚本方案 | 定时打开后台标签页方案 |
+| --- | --- | --- | --- |
+| 刷新方式 | MV3 declarativeNetRequest 配合同源隐藏框架，读完即移除，不新开标签页 | 隐藏框架和跨域接口取决于脚本与权限 | 依靠后台标签页加载官方页面 |
+| 周期和重置 | 在对话页显示官方 5 小时和每周（7 天）额度及重置倒计时 | 取决于脚本能否解析官方读数 | 取决于采样周期与页面读数 |
+| Trusted Types | 用 DOM API 创建元素并读文本，可在 Gemini 的策略下运行 | 取决于 DOM 注入方式 | 取决于读取脚本及页面的实现 |
+| 依赖 | 原生 MV3 扩展，零 npm 运行时依赖 | 需要脚本管理器 | 取决于标签页调度与依赖 |
+
 <p align="center">
   <a href="https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/anchoringpoint/gemini-quota-monitor?label=Release&color=2f855a"></a>
   <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-3367d6">
@@ -59,11 +68,6 @@
 4. **Popup 集中控制。** 查看近 7 天观测记录、立即刷新、设置刷新间隔、控制角标和可选通知。浏览器同步开启时，偏好可跨设备使用。
 5. **1.4.0 新增新对话默认档位。** 可选 Hydrogen、Carbon、Neon 或从页面识别的其他模型，并选低、中、高思考强度。默认留空；配置后只在首次加载或发起新对话时应用，之后可手动切档。
 
-| 方案 | 安装 | 同步体验 |
-| --- | --- | --- |
-| 油猴脚本 | 先安装脚本管理器，再安装脚本 | 注入方式可能受站点 CSP 约束 |
-| 后台开标签页方案 | 浏览器扩展 | 定时打开或刷新后台标签页 |
-| Gemini Quota Monitor | 原生 Chrome / Edge MV3 扩展 | 在 Gemini 页内读取同源隐藏框架，读完或超时即移除 |
 
 ## 权限与隐私 · Privacy
 
@@ -131,3 +135,27 @@ node scripts/capture-screenshots.mjs
 ## 许可证
 
 [MIT](LICENSE) · Copyright © 2026 anchoringpoint
+
+## 常见问题 (FAQ)
+
+### 如何实时查看 Gemini 每周剩余次数和重置时间？
+
+在已登录的 Gemini 网页安装扩展后，胶囊会显示官方用量页提供的 5 小时及每周额度比例和重置倒计时。可手动刷新；剩余轮数按样本估算，实际限额以 Google 为准。
+
+### Gemini 额度监控刷新时会不会弹出标签页？
+
+常规读取使用 Gemini 页面内的同源隐藏框架，结束后移除。点击查看官方用量页时会由用户主动打开对应页面。
+
+### 可以查看多个 Google 账号的用量吗？
+
+扩展分别缓存已识别账号的快照。可切换已读取的账号，官方用量页无法读取时可先检查该账号是否登录。
+
+## 相关开源工具（同系列零依赖套件）
+
+三款工具可独立使用。零依赖指项目运行时无第三方界面库，用户脚本需要 Tampermonkey，离线转录需要语音模型。
+
+| 阶段 | 工具 | 用途 | 安装 |
+| --- | --- | --- | --- |
+| 1 · 提取字幕 | [VideoCaptioner-Links](https://github.com/anchoringpoint/VideoCaptioner-Links) | 将 B 站或 YouTube 视频变成可复制、可导出的字幕 | [GitHub 发行 ZIP](https://github.com/anchoringpoint/VideoCaptioner-Links/releases/latest) |
+| 2 · 组装提示词 | [ai-prompt-atom-combiner](https://github.com/anchoringpoint/ai-prompt-atom-combiner) | 在 AI 网页里组合归纳、语言与输出格式规则 | [Greasy Fork](https://greasyfork.org/zh-CN/scripts/609589) |
+| 3 · 查看额度 | [gemini-quota-monitor](https://github.com/anchoringpoint/gemini-quota-monitor) | 在 Gemini 对话页查看额度和重置倒计时 | [GitHub 发行 ZIP](https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest) |

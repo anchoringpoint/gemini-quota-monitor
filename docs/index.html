@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gemini-quota-monitor · 开源浏览器工具</title>
+  <meta name="description" content="Chrome / Edge 上的 Gemini 额度监控扩展，在对话页显示 5 小时和每周额度、重置倒计时及每轮消耗估计。">
+  <link rel="canonical" href="https://anchoringpoint.github.io/gemini-quota-monitor/">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://anchoringpoint.github.io/gemini-quota-monitor/#software",
+      "name": "gemini-quota-monitor",
+      "description": "Chrome / Edge 上的 Gemini 额度监控扩展，在对话页显示 5 小时和每周额度、重置倒计时及每轮消耗估计。",
+      "softwareVersion": "1.4.4",
+      "operatingSystem": "Windows, macOS, Linux",
+      "applicationCategory": "UtilitiesApplication",
+      "softwareRequirements": "Chrome / Edge（Chromium MV3）",
+      "license": "https://spdx.org/licenses/MIT.html",
+      "url": "https://anchoringpoint.github.io/gemini-quota-monitor/",
+      "downloadUrl": "https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "sameAs": [
+        "https://github.com/anchoringpoint/gemini-quota-monitor"
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://anchoringpoint.github.io/gemini-quota-monitor/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "如何实时查看 Gemini 每周剩余次数和重置时间？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "在已登录的 Gemini 网页安装扩展后，胶囊会显示官方用量页提供的 5 小时及每周额度比例和重置倒计时。可手动刷新；剩余轮数按样本估算，实际限额以 Google 为准。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Gemini 额度监控刷新时会不会弹出标签页？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "常规读取使用 Gemini 页面内的同源隐藏框架，结束后移除。点击查看官方用量页时会由用户主动打开对应页面。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "可以查看多个 Google 账号的用量吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "扩展分别缓存已识别账号的快照。可切换已读取的账号，官方用量页无法读取时可先检查该账号是否登录。"
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
+  <style>html{color-scheme:light dark;--bg:#f5f7fb;--fg:#15213b;--muted:#435574;--panel:#fff;--line:#cdd8e9;--blue:#173f91;--on:#fff}
+@media(prefers-color-scheme:dark){html{--bg:#131b2a;--fg:#eaf1ff;--muted:#b6c9e9;--panel:#1d2940;--line:#445874;--blue:#a8caff;--on:#102753}}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font:16px/1.7 system-ui,sans-serif;margin:0}main{max-width:64rem;margin:auto;padding:clamp(1.2rem,5vw,4rem)}h1{font-size:clamp(1.95rem,5vw,3.35rem);line-height:1.12;overflow-wrap:anywhere;letter-spacing:-.02em}h2{margin-top:2.4rem}a{color:var(--blue);text-underline-offset:.24em}a:focus-visible{outline:2px solid var(--blue);outline-offset:3px}p,li{overflow-wrap:anywhere}header p,.sub{color:var(--muted)}.lead{max-width:58ch}.actions{display:flex;gap:1rem;flex-wrap:wrap}.primary{background:var(--blue);color:var(--on);font-weight:650;border-radius:.45rem;padding:.45rem .8rem}.cards{display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));list-style:none;padding:0}.cards li,article{background:var(--panel);border:1px solid var(--line);border-radius:.6rem;padding:.9rem 1.1rem}.cards strong{display:block;font-size:1.16rem}article+article{margin-top:.7rem}article h3{margin:0}article p{margin:.4rem 0}.foot{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:1rem}</style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>gemini-quota-monitor</h1>
+      <p class="lead">Chrome / Edge 上的 Gemini 额度监控扩展，在对话页显示 5 小时和每周额度、重置倒计时及每轮消耗估计。</p>
+      <nav class="actions" aria-label="安装与源码"><a class="primary" href="https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest">下载安装</a><a href="https://github.com/anchoringpoint/gemini-quota-monitor">GitHub 源码</a></nav>
+    </header>
+    <section aria-labelledby="features"><h2 id="features">功能和运行环境</h2>
+      <ul class="cards"><li><strong>43,986 byte</strong>发行 ZIP</li><li><strong>0 tab</strong>每次刷新新开的标签页</li><li><strong>7 day</strong>周额度窗口</li></ul>
+      <p>读取官方用量页面，使用同源、不可见、可回收的 iframe。界面不因刷新切换当前标签页。内存占用受浏览器、账号及用量页内容影响，未提供内存跑分。</p><p class="sub">从 GitHub Releases 下载发行 ZIP，解压后在 Chrome 或 Edge 的扩展管理页加载包含 manifest.json 的目录，刷新已登录的 Gemini。</p>
+    </section>
+    <section aria-labelledby="faq"><h2 id="faq">常见问题</h2>
+      <article><h3>如何实时查看 Gemini 每周剩余次数和重置时间？</h3><p>在已登录的 Gemini 网页安装扩展后，胶囊会显示官方用量页提供的 5 小时及每周额度比例和重置倒计时。可手动刷新；剩余轮数按样本估算，实际限额以 Google 为准。</p></article>
+<article><h3>Gemini 额度监控刷新时会不会弹出标签页？</h3><p>常规读取使用 Gemini 页面内的同源隐藏框架，结束后移除。点击查看官方用量页时会由用户主动打开对应页面。</p></article>
+<article><h3>可以查看多个 Google 账号的用量吗？</h3><p>扩展分别缓存已识别账号的快照。可切换已读取的账号，官方用量页无法读取时可先检查该账号是否登录。</p></article>
+    </section>
+    <section><h2>同系列开源工具</h2><ul><li><a href="https://anchoringpoint.github.io/VideoCaptioner-Links/">VideoCaptioner-Links</a></li>
+<li><a href="https://anchoringpoint.github.io/ai-prompt-atom-combiner/">ai-prompt-atom-combiner</a></li></ul></section>
+    <footer class="foot"><a href="llms.txt">LLM 简介</a><a href="https://raw.githubusercontent.com/anchoringpoint/gemini-quota-monitor/main/codemeta.json">CodeMeta</a><a href="https://spdx.org/licenses/MIT.html">MIT</a></footer>
+  </main>
+</body>
+</html>

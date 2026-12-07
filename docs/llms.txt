@@ -1,0 +1,15 @@
+# gemini-quota-monitor
+
+> Chrome / Edge 上的 Gemini 额度监控扩展，在对话页显示 5 小时和每周额度、重置倒计时及每轮消耗估计。
+
+读取官方用量页面，使用同源、不可见、可回收的 iframe。界面不因刷新切换当前标签页。内存占用受浏览器、账号及用量页内容影响，未提供内存跑分。
+
+版本 1.4.4，MIT，运行环境 Chrome / Edge（Chromium MV3）。发行 ZIP 43,986 byte；每次刷新新开的标签页 0 tab；周额度窗口 7 day。
+
+从 GitHub Releases 下载发行 ZIP，解压后在 Chrome 或 Edge 的扩展管理页加载包含 manifest.json 的目录，刷新已登录的 Gemini。
+
+## 安装与资料
+
+- [GitHub 项目与完整使用说明](https://github.com/anchoringpoint/gemini-quota-monitor): 源码、权限与安装提示
+- [GitHub Releases 安装](https://github.com/anchoringpoint/gemini-quota-monitor/releases/latest): 官方发布入口
+- [问题反馈](https://github.com/anchoringpoint/gemini-quota-monitor/issues): 使用问题和故障反馈
