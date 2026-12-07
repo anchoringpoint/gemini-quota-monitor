@@ -290,13 +290,16 @@
   const tableScroll = element('div', 'gqm-table-scroll');
   const table = element('table');
   table.hidden = true;
-  const headers = table.createTHead().insertRow();
+  const tableHead = element('thead');
+  const tableBody = element('tbody');
+  const headers = element('tr');
   for (const name of ['模型 · 思考', '5h 均值', '周均值', '轮']) {
     const th = element('th', '', name);
     th.scope = 'col';
     headers.append(th);
   }
-  table.createTBody();
+  tableHead.append(headers);
+  table.append(tableHead, tableBody);
   tableScroll.append(table);
   stats.append(element('summary', '', '每轮用量'), sampleState, tableScroll);
   panel.append(actions, stats);
@@ -336,13 +339,14 @@
       heading.textContent = label;
       row.append(heading);
       for (const field of ['current', 'weekly']) {
-        const cell = row.insertCell();
+        const cell = document.createElement('td');
         cell.textContent = average(group, field, cell);
+        row.append(cell);
       }
-      row.insertCell().textContent = group.length;
+      row.append(element('td', '', String(group.length)));
       rows.push(row);
     }
-    table.tBodies[0].replaceChildren(...rows);
+    tableBody.replaceChildren(...rows);
     table.hidden = !rows.length;
     sampleState.textContent = sampleMessage || (rows.length ? 'pp = 百分点 · 0 表示未观察到上涨' : '发送消息后自动采样。');
     alignDetail();
