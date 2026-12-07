@@ -3,27 +3,129 @@
 const sync = document.getElementById('sync');
 const refresh = document.getElementById('refresh');
 const enabled = document.getElementById('enabled');
+const afterSend = document.getElementById('after-send');
 const interval = document.getElementById('interval');
+const badge = document.getElementById('badge');
+const notifications = document.getElementById('notifications');
 const reset = document.getElementById('reset');
+const copyInfo = document.getElementById('copy-info');
+const diagnosticText = document.getElementById('diagnostic-text');
+const chart = document.getElementById('chart');
+const chartAccount = document.getElementById('chart-account');
+const settingsKey = 'gqm:settings';
+const badgeKey = 'gqm:badge-enabled';
+let tabId;
+let state;
 
-async function send(action, values = {}) {
-  for (const control of [refresh, enabled, interval, reset]) control.disabled = true;
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const state = await chrome.tabs.sendMessage(tab.id, { action: `quota:${action}`, ...values }, { frameId: 0 });
-    if (!state) throw new Error('Gemini tab unavailable');
-    sync.textContent = state.status;
-    enabled.checked = state.enabled;
-    interval.value = String(state.minutes);
-    refresh.disabled = enabled.disabled = reset.disabled = false;
-    interval.disabled = !state.enabled;
-  } catch {
-    sync.textContent = '请打开或刷新 Gemini 聊天页';
-  }
+async function send(action) {
+  if (!Number.isInteger(tabId)) return null;
+  return chrome.tabs.sendMessage(tabId, { action: `quota:${action}` }, { frameId: 0 }).catch(() => null);
 }
 
-refresh.addEventListener('click', () => { sync.textContent = '同步中…'; void send('refresh'); });
-enabled.addEventListener('change', () => { void send('settings', { enabled: enabled.checked }); });
-interval.addEventListener('change', () => { void send('settings', { minutes: Number(interval.value) }); });
-reset.addEventListener('click', () => { void send('reset-position'); });
-void send('state');
+function showState(next) {
+  state = next;
+  sync.textContent = next?.status || '请打开或刷新 Gemini 聊天页';
+  refresh.disabled = !next;
+}
+
+function svgNode(tag, attributes = {}, label) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (label) node.textContent = label;
+  return node;
+}
+
+async function drawChart() {
+  const stored = await chrome.storage.local.get(null);
+  const records = Object.entries(stored).filter(([key]) => /^gqm:quota:\d+$/.test(key));
+  const selected = state?.account ? records.find(([key]) => key === `gqm:quota:${state.account}`)
+    : records.sort(([, a], [, b]) => b.latest.timestamp - a.latest.timestamp)[0];
+  const days = selected?.[1]?.days || {};
+  chartAccount.textContent = selected ? `账号 ${selected[0].split(':').at(-1)}` : '';
+  const points = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date();
+    date.setHours(0, 0, 0, 0);
+    date.setDate(date.getDate() - (6 - index));
+    return { label: `${date.getMonth() + 1}/${date.getDate()}`, value: days[+date] };
+  });
+  const max = Math.max(1, ...points.map(({ value }) => Number.isFinite(value) ? value : 0));
+  const summary = points.map(({ label, value }) => `${label} ${Number.isFinite(value) ? `${value} 个百分点` : '无记录'}`).join('，');
+  const svg = svgNode('svg', { id: 'usage-chart', viewBox: '0 0 252 77', role: 'img', 'aria-label': summary });
+  svg.append(svgNode('title', {}, summary));
+  for (const [index, { label, value }] of points.entries()) {
+    const x = 18 + index * 36;
+    const known = Number.isFinite(value);
+    const height = known ? Math.max(2, value / max * 46) : 1;
+    const bar = svgNode('rect', { x: x - 8, y: 51 - height, width: 16, height, rx: 2, class: known ? 'chart-bar' : 'chart-missing' });
+    bar.append(svgNode('title', {}, `${label} ${known ? `${value} 个百分点` : '无记录'}`));
+    svg.append(bar, svgNode('text', { x, y: 67, 'text-anchor': 'middle' }, label));
+  }
+  chart.replaceChildren(svg);
+}
+
+async function showSettings() {
+  const values = await chrome.storage.sync.get([settingsKey, badgeKey]);
+  const prefs = values[settingsKey] || state || {};
+  const allowed = await chrome.permissions.contains({ permissions: ['notifications'] });
+  enabled.checked = prefs.enabled !== false;
+  afterSend.checked = prefs.afterSend !== false;
+  interval.value = String(prefs.minutes || 3);
+  badge.checked = values[badgeKey] !== false;
+  notifications.checked = prefs.notifications === true && allowed;
+  for (const input of [enabled, badge, notifications, reset]) input.disabled = false;
+  afterSend.disabled = interval.disabled = !enabled.checked;
+}
+
+async function setSetting(key, value) {
+  const prefs = (await chrome.storage.sync.get(settingsKey))[settingsKey] || {};
+  await chrome.storage.sync.set({ [settingsKey]: { ...prefs, [key]: value } });
+  await showSettings();
+}
+
+async function initialize() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  tabId = tab?.id;
+  let next = await send('state');
+  if (!next && await chrome.runtime.sendMessage({ type: 'gqm:attach', tabId }).catch(() => false)) next = await send('state');
+  showState(next);
+  await Promise.all([drawChart(), showSettings()]);
+}
+
+refresh.addEventListener('click', async () => {
+  refresh.disabled = true;
+  sync.textContent = '同步中…';
+  showState(await send('refresh'));
+});
+enabled.addEventListener('change', () => { void setSetting('enabled', enabled.checked); });
+afterSend.addEventListener('change', () => { void setSetting('afterSend', afterSend.checked); });
+interval.addEventListener('change', () => { void setSetting('minutes', Number(interval.value)); });
+badge.addEventListener('change', () => { void chrome.storage.sync.set({ [badgeKey]: badge.checked }); });
+notifications.addEventListener('change', async () => {
+  const allowed = notifications.checked && await chrome.permissions.request({ permissions: ['notifications'] }).catch(() => false);
+  await setSetting('notifications', allowed);
+});
+reset.addEventListener('click', async () => {
+  await chrome.storage.sync.set({ 'gqm:position': null });
+  await send('reset-position');
+  sync.textContent = '已重置胶囊位置';
+});
+copyInfo.addEventListener('click', async () => {
+  const next = await send('state');
+  const information = next?.diagnostic;
+  const version = chrome.runtime.getManifest().version;
+  const text = [`Gemini 用量监控 ${version}`, `同步诊断：${information?.reason || '此标签页未连接'}`, information?.structure || '无可用文本结构'].join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    copyInfo.textContent = '已复制脱敏诊断';
+    diagnosticText.hidden = true;
+  } catch {
+    diagnosticText.value = text;
+    diagnosticText.hidden = false;
+    diagnosticText.select();
+  }
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && Object.keys(changes).some((key) => key.startsWith('gqm:quota:'))) void drawChart();
+  if (area === 'sync') void showSettings();
+});
+void initialize().catch(() => showState(null));

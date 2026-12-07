@@ -15,8 +15,8 @@ function resetIn(minutes) {
 }
 
 const usage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><body>
-  <h2>当前用量</h2><p>已使用 28%</p><p>重置时间：${resetIn(247)}</p>
-  <h2>每周限额</h2><p>已使用 57%</p><p>重置时间：${resetIn(1567)}</p>
+  <h2>当前用量</h2><p>已使用 34%</p><p>重置时间：${resetIn(247)}</p>
+  <h2>每周限额</h2><p>已使用 58%</p><p>重置时间：${resetIn(1567)}</p>
 </body></html>`;
 
 function mockPage(theme, store = false, promo = false) {
@@ -38,7 +38,7 @@ function mockPage(theme, store = false, promo = false) {
       .chat p { color:var(--muted); margin:0 0 32px; font-size:16px; }
       .composer { border:1px solid var(--line); border-radius:18px; background:var(--surface); padding:18px 18px 13px; color:var(--muted); }
       .controls { display:flex; margin-top:23px; justify-content:space-between; align-items:center; font-size:13px; }
-      .mode { color:var(--text); border:1px solid var(--line); border-radius:20px; padding:3px 10px; }
+      .mode { color:var(--text); border:1px solid var(--line); background:var(--surface); border-radius:20px; padding:3px 10px; font:inherit; }
       body.store { background: radial-gradient(ellipse at 20% 35%, #e3e9ff 0, #ebefff 36%, #f8f9ff 68%); }
       .store #gemini-quota-monitor { top:228px; right:650px; z-index:1; transform:scale(2.05); transform-origin:top right; }
       .store #gemini-quota-monitor .gqm-detail { left:auto !important; right:0; top:100% !important; bottom:auto !important; padding:7px 0 0 !important; }
@@ -58,7 +58,7 @@ function mockPage(theme, store = false, promo = false) {
       <ul><li>5 小时与每周额度</li><li>重置时间精确到分钟</li><li>按模型估算每轮用量</li></ul>
       <small>界面演示 · 模拟配额</small></div></main>` : `<header><strong>Gemini 聊天演示</strong><span class="avatar">G</span></header>
       <main class="chat"><h1>今天想做什么？</h1><p>在聊天页右上角查看用量和下次重置时间。</p>
-      <div class="composer">写下你想了解的问题…<div class="controls"><span>＋</span><span class="mode">Hydrogen · 中</span></div></div></main>`}
+      <div class="composer">写下你想了解的问题…<div class="controls"><span>＋</span><button class="mode" aria-label="打开模式选择器，当前模式为 Hydrogen 中">Hydrogen · 中</button></div></div></main>`}
     </body></html>`;
 }
 
@@ -93,7 +93,7 @@ for (const job of jobs) {
     });
     await page.goto(`${origin}/app`);
     const pill = page.locator('#gemini-quota-monitor .gqm-pill');
-    await pill.filter({ hasText: '周 57%1天' }).waitFor();
+    await pill.filter({ hasText: '周 58% · 1天' }).waitFor();
     await page.locator('.gqm-sync').filter({ hasText: '同步于' }).waitFor({ state: 'attached' });
     if (!job.promo) {
       await pill.hover();

@@ -44,6 +44,10 @@ jobs:
           asset="gemini-quota-monitor-v$version.zip"
           git archive --format=zip --output="$asset" HEAD:extension
           unzip -t "$asset"
+          if unzip -Z1 "$asset" | grep -E '(^|/)local-update\.json$|\.DS_Store$'; then
+            echo 'Local update markers and operating-system metadata must stay out of the ZIP' >&2
+            exit 1
+          fi
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:

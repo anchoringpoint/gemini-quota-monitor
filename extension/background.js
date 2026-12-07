@@ -1,6 +1,9 @@
 'use strict';
 
 const updateAlarm = 'gemini-local-update';
+const badgeKey = 'gqm:badge-enabled';
+const quotaPrefix = 'gqm:quota:';
+const attachTasks = new Map();
 
 async function ensureAlarm() {
   if ((await chrome.management.getSelf()).installType !== 'development') return;
@@ -43,5 +46,95 @@ chrome.alarms.onAlarm.addListener(async ({ name }) => {
 });
 
 chrome.runtime.onInstalled.addListener(ensureAlarm);
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.tabs.query({ url: 'https://gemini.google.com/*' }).then((tabs) => Promise.all(tabs.map((tab) => attachTab(tab.id)))).catch(() => {});
+});
 chrome.runtime.onStartup.addListener(ensureAlarm);
 void ensureAlarm();
+
+chrome.runtime.onMessage.addListener((request, sender, respond) => {
+  if (request?.type === 'gqm:attach' && sender.url === chrome.runtime.getURL('popup.html')) {
+    attachTab(request.tabId).then(respond, () => respond(false));
+    return true;
+  }
+  const tabId = sender.tab?.id;
+  if (request?.type !== 'gqm:badge' || sender.id !== chrome.runtime.id || sender.frameId !== 0 || tabId === undefined ||
+      !sender.url?.startsWith('https://gemini.google.com/')) return;
+  void updateBadge(tabId, request).catch(() => {});
+  void notifyWarning(request).catch(() => {});
+});
+
+async function updateBadge(tabId, { remaining, level }) {
+  const enabled = (await chrome.storage.sync.get(badgeKey))[badgeKey] !== false;
+  const valid = Number.isInteger(remaining) && remaining >= 0 && remaining <= 100;
+  if (!enabled || !valid) {
+    await chrome.action.setBadgeText({ tabId, text: '' });
+    return;
+  }
+  const color = level === 'high' ? '#a52b2a' : level === 'near' ? '#875304' : '#4054be';
+  await chrome.action.setBadgeBackgroundColor({ tabId, color });
+  await chrome.action.setBadgeText({ tabId, text: `${remaining}%` });
+}
+
+function attachTab(tabId) {
+  if (!Number.isInteger(tabId)) return Promise.resolve(false);
+  if (attachTasks.has(tabId)) return attachTasks.get(tabId);
+  const task = (async () => {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.url?.startsWith('https://gemini.google.com/') || /^\/(?:u\/\d+\/)?usage\/?$/.test(new URL(tab.url).pathname)) return false;
+    const message = { action: 'quota:state' };
+    const target = { tabId };
+    if (await chrome.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => null)) return true;
+    const [check] = await chrome.scripting.executeScript({ target, func: () => {
+      const host = document.getElementById('gemini-quota-monitor');
+      return Boolean(host && !host.dataset.release);
+    } });
+    if (check?.result) return false;
+    await chrome.scripting.insertCSS({ target, files: ['content.css'] });
+    await chrome.scripting.executeScript({ target, files: ['bridge.js'], world: 'MAIN' });
+    await chrome.scripting.executeScript({ target, files: ['content.js'] });
+    return Boolean(await chrome.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => null));
+  })().catch(() => false).finally(() => attachTasks.delete(tabId));
+  attachTasks.set(tabId, task);
+  return task;
+}
+
+async function notifyWarning({ account, remaining, level }) {
+  if (!/^\d+$/.test(account || '') || !Number.isInteger(remaining)) return;
+  const settings = (await chrome.storage.sync.get('gqm:settings'))['gqm:settings'];
+  if (!settings?.notifications || !await chrome.permissions.contains({ permissions: ['notifications'] })) return;
+  const key = `gqm:notice:${account}`;
+  const severity = level === 'high' ? 2 : level === 'near' ? 1 : 0;
+  await navigator.locks.request(key, async () => {
+    const previous = (await chrome.storage.session.get(key))[key] || 0;
+    if (previous === severity) return;
+    await chrome.storage.session.set({ [key]: severity });
+    if (severity <= previous) return;
+    await chrome.notifications.create(key, {
+      type: 'basic', iconUrl: 'icons/128.png', title: 'Gemini 额度预警',
+      message: severity === 2 ? '至少一项额度剩余不足 10%。' : '至少一项额度偏低，或按近期速度可能在重置前耗尽。',
+    });
+  });
+}
+
+chrome.runtime.onMessageExternal.addListener((request, sender, respond) => {
+  if (!sender.id || request?.type !== 'gemini-usage:get') return;
+  const hasAccount = request.account !== undefined;
+  const account = String(request.account ?? '');
+  if (hasAccount && !/^\d{1,5}$/.test(account)) return;
+  const key = `${quotaPrefix}${account}`;
+  chrome.storage.local.get(hasAccount ? key : null).then((records) => {
+    if (hasAccount) {
+      respond(records[key]?.public ?? null);
+      return;
+    }
+    const snapshots = Object.entries(records).filter(([name]) => /^gqm:quota:\d+$/.test(name))
+      .map(([, record]) => record.public).filter((data) => Number.isFinite(data?.timestamp));
+    respond(snapshots.reduce((latest, data) => !latest || data.timestamp > latest.timestamp ? data : latest, null));
+  }, () => respond(null));
+  return true;
+});
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === 'loading') void chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {});
+});

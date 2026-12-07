@@ -6,7 +6,7 @@
   <title>Gemini 用量</title>
   <style>
     :root { color-scheme: light dark; font: 13px/1.5 "Segoe UI", system-ui, sans-serif; }
-    body { width: 260px; margin: 0; color: CanvasText; background: Canvas; }
+    body { width: 280px; margin: 0; color: CanvasText; background: Canvas; }
     main { padding: 12px; }
     section, footer { padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, Canvas); }
     section:first-child { padding-top: 0; }
@@ -20,6 +20,13 @@
     button:disabled, select:disabled { opacity: .6; }
     a { color: LinkText; }
     #sync { font-size: 12px; }
+    #usage-chart { display: block; width: 100%; height: auto; margin-top: 4px; color: CanvasText; }
+    #usage-chart text { font-size: 9px; fill: currentColor; }
+    .chart-bar { fill: light-dark(#4159ce, #a4b2ff); }
+    .chart-missing { fill: currentColor; opacity: .27; }
+    .muted { color: color-mix(in srgb, CanvasText 68%, Canvas); font-size: 11px; }
+    #copy-info { border: 0; padding: 0; margin-top: 6px; text-decoration: underline; }
+    #diagnostic-text { box-sizing: border-box; width: 100%; margin-top: 6px; min-height: 68px; }
   </style>
 </head>
 <body>
@@ -27,16 +34,26 @@
     <section class="line" aria-label="同步">
       <span id="sync" role="status">读取中…</span><button id="refresh" type="button" disabled>立即刷新</button>
     </section>
+    <section aria-label="近 7 天消耗">
+      <div class="line"><strong>近 7 天消耗</strong><span class="muted" id="chart-account"></span></div>
+      <div id="chart"></div>
+      <div class="muted">每周额度变化 · 单位为百分点</div>
+    </section>
     <section aria-label="自动刷新">
       <label class="line"><span>自动刷新</span><input id="enabled" type="checkbox" disabled></label>
+      <label class="line"><span>发消息后同步</span><input id="after-send" type="checkbox" disabled></label>
       <label class="line"><span>轮询间隔</span><select id="interval" disabled>
         <option value="1">1 分钟</option><option value="3">3 分钟</option>
         <option value="5">5 分钟</option><option value="10">10 分钟</option>
       </select></label>
+      <label class="line"><span>剩余额度角标</span><input id="badge" type="checkbox" disabled></label>
+      <label class="line"><span>额度预警通知</span><input id="notifications" type="checkbox" disabled></label>
     </section>
-    <footer class="line">
-      <button id="reset" type="button" disabled>重置胶囊位置</button>
-      <a href="https://github.com/anchoringpoint/gemini-quota-monitor" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    <footer>
+      <div class="line"><button id="reset" type="button" disabled>重置胶囊位置</button>
+        <a href="https://github.com/anchoringpoint/gemini-quota-monitor" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
+      <button class="muted" id="copy-info" type="button">复制诊断信息</button>
+      <textarea id="diagnostic-text" aria-label="脱敏诊断信息" readonly hidden></textarea>
     </footer>
   </main>
   <script src="popup.js"></script>

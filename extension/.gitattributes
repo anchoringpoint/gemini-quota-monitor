@@ -1,0 +1,3 @@
+local-update.json export-ignore
+*.DS_Store export-ignore
+.gitattributes export-ignore

@@ -2,11 +2,24 @@
   'use strict';
 
   const usagePath = /^\/(?:u\/([0-9]+)\/)?usage\/?$/;
-  if (self !== top || usagePath.test(location.pathname) || document.getElementById('gemini-quota-monitor')) return;
+  if (self !== top || usagePath.test(location.pathname)) return;
+  const existing = document.getElementById('gemini-quota-monitor');
+  if (existing) {
+    if (!existing.dataset.release) return;
+    existing.dispatchEvent(new Event('gqm:dispose'));
+    if (existing.isConnected) return;
+  }
 
   const settingsKey = 'gemini_quota_settings_v1';
   const positionKey = 'gemini_quota_pos_v3';
   const minute = 60000;
+  const day = 1440 * minute;
+  const quotaPrefix = 'gqm:quota:';
+  const syncSettingsKey = 'gqm:settings';
+  const syncPositionKey = 'gqm:position';
+  const badgeKey = 'gqm:badge-enabled';
+  const lifecycle = new AbortController();
+  const listener = { signal: lifecycle.signal };
   const intervals = [1, 3, 5, 10];
 
   const editorSelector = 'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], input-area-v2 textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label]';
@@ -28,7 +41,7 @@
 
   function accountOf(url) {
     const id = url.pathname.match(/^\/u\/([0-9]+)(?:\/|$)/)?.[1] ?? url.searchParams.get('authuser');
-    return /^\d+$/.test(id || '') ? String(Number(id)) : '0';
+    return /^\d+$/.test(id || '') ? id.replace(/^0+(?=\d)/, '') : '0';
   }
 
   function accountState(url) {
@@ -40,14 +53,14 @@
       account,
       usageUrl,
       cacheKey: `gemini_quota_cache_v3${suffix}`,
+      quotaKey: `${quotaPrefix}${account}`,
       historyKey: `gemini_quota_samples_v1${suffix}`,
       activityKey: `gemini_quota_activity_v1${suffix}`,
     };
   }
 
-  function settings() {
-    const stored = read(settingsKey);
-    return { enabled: stored?.enabled !== false, minutes: intervals.includes(stored?.minutes) ? stored.minutes : 3 };
+  function settings(stored = read(settingsKey)) {
+    return { enabled: stored?.enabled !== false, afterSend: stored?.afterSend !== false, notifications: stored?.notifications === true, minutes: intervals.includes(stored?.minutes) ? stored.minutes : 3 };
   }
 
   function percentage(value) {
@@ -59,6 +72,17 @@
 
   function validSnapshot(data) {
     return Number.isFinite(data?.timestamp) && (percentage(data.currentPct) !== null || percentage(data.weeklyPct) !== null);
+  }
+
+  function publicQuota(data) {
+    if (!validSnapshot(data)) return null;
+    const timestamp = data.timestamp;
+    return Object.freeze({
+      currentUsed: percentage(data.currentPct), weeklyUsed: percentage(data.weeklyPct),
+      currentResetAt: resetTime(data.currentReset, timestamp, true)?.getTime() ?? null,
+      weeklyResetAt: resetTime(data.weeklyReset, timestamp)?.getTime() ?? null,
+      timestamp,
+    });
   }
 
   function parseQuota(text) {
@@ -192,6 +216,40 @@
     return Math.round((last - first) * 100) / 100;
   }
 
+  async function storeQuota(scope, data) {
+    try {
+      const key = scope.quotaKey;
+      const stored = (await chrome.storage.local.get(key))[key];
+      const previous = stored?.latest;
+      if (validSnapshot(previous) && previous.timestamp >= data.timestamp) return;
+      const recent = (stored?.recent || []).filter((item) => validSnapshot(item) && data.timestamp - item.timestamp < 6 * 60 * minute);
+      if (!recent.length || data.timestamp - recent.at(-1).timestamp >= 5 * minute) recent.push(data);
+
+      const date = new Date(data.timestamp);
+      date.setHours(0, 0, 0, 0);
+      const startOfDay = +date;
+      date.setDate(date.getDate() - 6);
+      const days = Object.fromEntries(Object.entries(stored?.days || {}).filter(([key]) => Number(key) >= +date));
+      const delta = validSnapshot(previous) ? measuredDelta(previous, data, 'weekly') : null;
+      if (delta !== null) days[startOfDay] = Math.round(((days[startOfDay] || 0) + delta) * 100) / 100;
+      await chrome.storage.local.set({ [key]: { latest: data, public: publicQuota(data), recent, days } });
+    } catch { /* A local snapshot still works when extension storage is unavailable. */ }
+  }
+
+  function warning(data, prefix, amount, reset) {
+    if (amount === null) return 'normal';
+    const left = 100 - amount;
+    if (left < 10) return 'high';
+    if (left < 20) return 'near';
+    if (!reset || reset <= Date.now()) return 'normal';
+    const recent = quotaRecords.get(account.account)?.recent || [];
+    const before = recent.find((item) => data.timestamp - item.timestamp >= 10 * minute && data.timestamp - item.timestamp <= 90 * minute && measuredDelta(item, data, prefix) !== null);
+    if (!before) return 'normal';
+    const delta = measuredDelta(before, data, prefix);
+    const rate = delta / (data.timestamp - before.timestamp);
+    return delta >= 2 && rate * (reset - Date.now()) > left ? 'near' : 'normal';
+  }
+
   function fetchUsage(account, signal) {
     return new Promise((resolve, reject) => {
       const frame = document.createElement('iframe');
@@ -203,6 +261,8 @@
       let partial;
       let firstReading;
       let finished = false;
+      let structure = '';
+      let hasText = false;
 
       function finish(data, message) {
         if (finished) return;
@@ -211,8 +271,9 @@
         clearInterval(poll);
         signal.removeEventListener('abort', abort);
         frame.remove();
-        if (data) resolve({ ...data, timestamp: Date.now() });
-        else reject(new Error(message));
+        const diagnostic = { reason: data ? '已匹配额度' : message, structure };
+        if (data) resolve({ data: { ...data, timestamp: Date.now() }, diagnostic });
+        else reject(Object.assign(new Error(message), { diagnostic }));
       }
 
       function abort() { finish(null, '同步已取消'); }
@@ -223,7 +284,10 @@
         const url = new URL(doc.URL);
         if (url.origin !== location.origin || !usagePath.test(url.pathname) || accountOf(url) !== account.account) return;
         const body = doc.body;
-        const data = body && parseQuota(body.innerText || body.textContent);
+        const text = body.innerText || body.textContent || '';
+        hasText ||= Boolean(text.trim());
+        structure = diagnosticStructure(text);
+        const data = parseQuota(text);
         if (!data) return;
         partial = { ...partial, ...data };
         firstReading ??= Date.now();
@@ -231,11 +295,20 @@
           finish(partial);
         }
       }, 250);
-      const timeout = setTimeout(() => finish(partial, '暂未读取到用量'), 9000);
+      const timeout = setTimeout(() => finish(partial, hasText ? '已加载，用量字段未匹配' : '用量页加载超时或无法访问'), 9000);
       signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) abort();
       else document.body.append(frame);
     });
+  }
+
+  function diagnosticStructure(text) {
+    return text.split(/\r?\n/).filter((line) => /用量|额度|限额|重[置設]|使用|usage|limit|reset|used/i.test(line))
+      .slice(0, 12).map((line) => line.trim()
+        .replace(/https?:\/\/\S+/gi, '[链接]')
+        .replace(/\S+[@＠]\S+/giu, '[邮箱]')
+        .replace(/\p{N}+/gu, '#')
+        .slice(0, 100)).join('\n');
   }
 
   function element(tag, className, text) {
@@ -247,9 +320,14 @@
 
   const host = element('div');
   host.id = 'gemini-quota-monitor';
-  const pill = element('button', 'gqm-pill', '用量…');
+  host.dataset.release = chrome.runtime.getManifest().version;
+  const pill = element('button', 'gqm-pill');
   pill.type = 'button';
   pill.setAttribute('aria-label', 'Gemini 用量，点击刷新');
+  const pillValues = element('span', 'gqm-values', '用量…');
+  const pillModel = element('span', 'gqm-model');
+  pillModel.hidden = true;
+  pill.append(pillValues, pillModel);
   const detail = element('div', 'gqm-detail');
   const panel = element('div', 'gqm-panel');
   const rows = [['current', '5h'], ['weekly', '周']].map(([prefix, name]) => {
@@ -261,11 +339,10 @@
     progress.max = 100;
     progress.hidden = true;
     progress.setAttribute('aria-label', name + '额度');
-    const remaining = element('div', 'gqm-remaining');
     heading.append(element('span', '', name), pct);
-    row.append(heading, reset, progress, remaining);
+    row.append(heading, progress, reset);
     panel.append(row);
-    return { prefix, pct, reset, remaining, progress };
+    return { prefix, pct, reset, progress };
   });
 
   const actions = element('div', 'gqm-actions');
@@ -296,7 +373,7 @@
   const tableHead = element('thead');
   const tableBody = element('tbody');
   const headers = element('tr');
-  for (const name of ['模型 · 思考', '5h 均值', '周均值', '轮']) {
+  for (const name of ['模型 · 思考', '平均 / 轮', '样本']) {
     const th = element('th', '', name);
     th.scope = 'col';
     headers.append(th);
@@ -310,7 +387,10 @@
   host.append(pill, detail);
 
   const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const dateClock = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const dateClock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const quotaRecords = new Map();
+  const accounts = element('nav', 'gqm-accounts');
+  accounts.setAttribute('aria-label', '切换 Gemini 账号');
   let account = accountState(new URL(location.href));
   let latest = read(account.cacheKey);
   let preferences = settings();
@@ -321,18 +401,55 @@
   let fallback = false;
   let pollTimer;
   let turn;
+  let diagnostic = { reason: '尚无本次页面的同步记录', structure: '' };
+  let published;
+  let syncPosition;
+  let lastBadge;
+  let modelFrame = 0;
+
+  function renderAccounts() {
+    const ids = [...quotaRecords.keys()].sort((a, b) => Number(a) - Number(b));
+    if (ids.length < 2) {
+      accounts.remove();
+      return;
+    }
+    const links = ids.map((id) => {
+      const link = element('a', '', `账号 ${id}`);
+      link.href = `/u/${id}/app`;
+      if (id === account.account) link.setAttribute('aria-current', 'page');
+      return link;
+    });
+    accounts.replaceChildren(...links);
+    if (!accounts.isConnected) panel.append(accounts);
+  }
+
+  function updateModel() {
+    modelFrame = 0;
+    if (lifecycle.signal.aborted) return;
+    const { model, effort } = configuration(visible(editorSelector));
+    const label = model === '未识别' ? '' : effort === '未识别' || effort === model ? model : `${model} · ${effort}`;
+    if (pillModel.textContent !== label) pillModel.textContent = label;
+    pillModel.hidden = fallback || !label;
+    pill.setAttribute('aria-label', fallback ? '查看额度，在新标签打开' : `${pillValues.textContent}${label ? `，${label}` : ''}，点击刷新`);
+    if (!drag) restorePosition();
+  }
+
+  function notifyBadge(amount, level) {
+    const remaining = amount === null || host.hidden ? null : Math.ceil(100 - amount);
+    const key = `${account.account}:${remaining}:${level}`;
+    if (key === lastBadge || !chrome.runtime?.id) return;
+    lastBadge = key;
+    chrome.runtime.sendMessage({ type: 'gqm:badge', account: account.account, remaining, level }).catch(() => { lastBadge = undefined; });
+  }
 
   function renderStats() {
     const stored = read(account.historyKey);
     const samples = Array.isArray(stored) ? stored.filter((sample) => typeof sample?.model === 'string' && typeof sample.effort === 'string') : [];
     const groups = Map.groupBy(samples, ({ model, effort }) => `${model} · ${effort}`);
     const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
-    function average(group, field, cell) {
+    function average(group, field) {
       const values = group.map((sample) => sample[field]).filter(Number.isFinite);
-      if (!values.length) return '—';
-      const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-      cell.title = `${values.length} 轮，范围 ${format.format(Math.min(...values))}–${format.format(Math.max(...values))} 个百分点`;
-      return `${format.format(mean)} pp`;
+      return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
     }
     const rows = [];
     for (const [label, group] of [...groups].sort(([left], [right]) => left.localeCompare(right, 'zh'))) {
@@ -341,17 +458,23 @@
       heading.scope = 'row';
       heading.textContent = label;
       row.append(heading);
-      for (const field of ['current', 'weekly']) {
-        const cell = document.createElement('td');
-        cell.textContent = average(group, field, cell);
-        row.append(cell);
-      }
+      const current = average(group, 'current');
+      const weekly = average(group, 'weekly');
+      const estimates = [['current', current], ['weekly', weekly]].flatMap(([field, rate]) => {
+        const used = !fallback ? percentage(latest?.[`${field}Pct`]) : null;
+        return rate > 0 && used !== null ? [Math.floor((100 - used) / rate)] : [];
+      });
+      const mean = current ?? weekly;
+      const cost = element('td', '', mean === null ? '—' : `${format.format(mean)}% / 轮`);
+      cost.title = `5h ${current === null ? '—' : format.format(current)} pp · 周 ${weekly === null ? '—' : format.format(weekly)} pp`;
+      if (estimates.length) cost.append(element('small', 'gqm-estimate', `约剩 ${Math.min(...estimates)} 轮`));
+      row.append(cost);
       row.append(element('td', '', String(group.length)));
       rows.push(row);
     }
     tableBody.replaceChildren(...rows);
     table.hidden = !rows.length;
-    sampleState.textContent = sampleMessage || (rows.length ? 'pp = 百分点 · 0 表示未观察到上涨' : '发送消息后自动采样。');
+    sampleState.textContent = sampleMessage || (rows.length ? '以可估算的较紧额度为准' : '发送消息后自动采样。');
     alignDetail();
   }
 
@@ -364,7 +487,7 @@
   function restorePosition() {
     host.style.removeProperty('right');
     host.style.removeProperty('top');
-    const saved = read(positionKey);
+    const saved = syncPosition === undefined ? read(positionKey) : syncPosition;
     if (Number.isFinite(saved?.right) && Number.isFinite(saved?.top)) position(saved.right, saved.top);
     else if (Number.isFinite(saved?.left) && Number.isFinite(saved?.top)) {
       position(innerWidth - saved.left - pill.offsetWidth, saved.top);
@@ -386,7 +509,13 @@
   }
 
   function render() {
+    if (lifecycle.signal.aborted) return;
     const data = !fallback && validSnapshot(latest) ? latest : null;
+    const stamp = data ? `${account.account}:${data.timestamp}` : '';
+    if (stamp !== published) {
+      published = stamp;
+      window.dispatchEvent(new CustomEvent('gemini-usage-updated', { detail: publicQuota(data) }));
+    }
     const current = data && resetTime(data.currentReset, data.timestamp, true);
     const weekly = data && resetTime(data.weeklyReset, data.timestamp);
     const currentLabel = current ? clock.format(current) : '';
@@ -394,11 +523,11 @@
     if (data) {
       const currentPct = percentage(data.currentPct) === null ? '—' : data.currentPct;
       const weeklyPct = percentage(data.weeklyPct) === null ? '—' : data.weeklyPct;
-      pill.textContent = `5h ${currentPct}${currentLabel ? ` · ${currentLabel}` : ''}｜周 ${weeklyPct}${weeklyLabel}`;
-    } else pill.textContent = fallback ? '查看额度 ↗' : '用量…';
-    pill.setAttribute('aria-label', fallback ? '查看额度，在新标签打开' : 'Gemini 用量，点击刷新');
+      pillValues.textContent = `5h ${currentPct}${currentLabel ? ` · ${currentLabel}` : ''}｜周 ${weeklyPct}${weeklyLabel ? ` · ${weeklyLabel}` : ''}`;
+    } else pillValues.textContent = fallback ? '查看额度 ↗' : '用量…';
     usageLink.href = account.usageUrl;
-    for (const { prefix, pct, reset, remaining, progress } of rows) {
+    let level = 'normal';
+    for (const { prefix, pct, reset, progress } of rows) {
       const value = data?.[`${prefix}Pct`];
       const amount = percentage(value);
       const target = prefix === 'current' ? current : weekly;
@@ -406,19 +535,27 @@
       pct.textContent = amount === null ? '—' : value;
       progress.hidden = amount === null;
       progress.value = amount ?? 0;
-      progress.dataset.level = amount >= 90 ? 'high' : amount >= 70 ? 'near' : 'normal';
+      const rowLevel = warning(data, prefix, amount, target);
+      progress.dataset.level = rowLevel;
+      if (rowLevel === 'high' || (rowLevel === 'near' && level === 'normal')) level = rowLevel;
       const rawReset = data?.[`${prefix}Reset`];
       const label = target ? dateClock.format(target) : typeof rawReset === 'string' ? rawReset : '';
-      reset.textContent = label ? `${label} 重置` : '重置待定';
-      remaining.textContent = left.startsWith('已到') || !left ? left : `剩余 ${left}`;
+      const daysLeft = target && (target - Date.now()) / day;
+      const budget = prefix === 'weekly' && daysLeft > 0 && amount !== null
+        ? `日均可用 ${((100 - amount) / daysLeft).toFixed(1)}%`
+        : left && !left.startsWith('已到') ? `剩 ${left}` : left;
+      reset.textContent = `${label ? `${label} 重置` : '重置待定'}${budget ? ` · ${budget}` : ''}`;
     }
-    if (!drag) restorePosition();
+    pill.dataset.level = level;
+    if (!modelFrame) modelFrame = requestAnimationFrame(updateModel);
+    notifyBadge(percentage(data?.currentPct) ?? percentage(data?.weeklyPct), level);
     syncTime.textContent = refreshing ? '同步中…' : fallback ? '暂未读取到用量' : data ? `同步于 ${clock.format(data.timestamp)}` : '等待同步';
     status.disabled = Boolean(refreshing);
+    if (stats.open) renderStats();
   }
 
   function refresh() {
-    if (refreshing || !host.isConnected || host.hidden) return refreshing?.result;
+    if (lifecycle.signal.aborted || refreshing || !host.isConnected || host.hidden) return refreshing?.result;
     const scope = account;
     const controller = new AbortController();
     requestStarted = Date.now();
@@ -428,8 +565,10 @@
       if (controller.signal.aborted) return null;
       const cached = read(scope.cacheKey);
       if (validSnapshot(cached) && cached.timestamp >= started && read(scope.activityKey) === activity) return cached;
-      const data = await fetchUsage(scope, controller.signal);
+      const { data, diagnostic: trace } = await fetchUsage(scope, controller.signal);
+      if (scope === account) diagnostic = trace;
       save(scope.cacheKey, data);
+      await storeQuota(scope, data);
       return data;
     };
     const result = navigator.locks.request(scope.cacheKey, { signal: controller.signal }, load).then((data) => {
@@ -438,8 +577,9 @@
       fallback = false;
       if (activity === read(scope.activityKey)) baseline = { snapshot: data, activity };
       return data;
-    }).catch(() => {
+    }).catch((error) => {
       if (scope === account && !controller.signal.aborted) {
+        diagnostic = error.diagnostic || { reason: '同步异常', structure: '' };
         baseline = null;
         fallback = true;
       }
@@ -476,7 +616,7 @@
     drag = null;
     if (moved) {
       const rect = host.getBoundingClientRect();
-      save(positionKey, { right: innerWidth - rect.right, top: rect.top });
+      savePosition({ right: innerWidth - rect.right, top: rect.top });
     }
   }
   pill.addEventListener('pointerup', endDrag);
@@ -492,18 +632,20 @@
   stats.addEventListener('toggle', renderStats);
   host.addEventListener('pointerenter', alignDetail);
   host.addEventListener('focusin', alignDetail);
-  new ResizeObserver(alignDetail).observe(detail);
-  addEventListener('resize', restorePosition);
+  const resizeObserver = new ResizeObserver(alignDetail);
+  resizeObserver.observe(detail);
+  addEventListener('resize', restorePosition, listener);
 
   function applyTheme() {
-    const tokens = [document.documentElement.dataset.theme, document.body?.dataset.theme, document.documentElement.className, document.body?.className].join(' ');
-    let theme = tokens.match(/(?:^|\s)(?:theme-)?(light|dark)(?:-theme|\s|$)/i)?.[1].toLowerCase();
+    const tokens = [document.documentElement, document.body].flatMap((node) => [node?.dataset.theme, node?.dataset.colorScheme, node?.className]).join(' ');
+    let theme = tokens.match(/(?:^|\s)(?:theme-)?(light|dark)(?:-theme|-mode)?(?=\s|$)/i)?.[1].toLowerCase();
     if (!theme) {
       for (const surface of [document.body, document.documentElement]) {
         if (!surface) continue;
         const [r, g, b, a] = getComputedStyle(surface).backgroundColor.match(/[\d.]+/g)?.map(Number) || [];
         if (Number.isFinite(b) && (a ?? 1) > 0.9) {
-          theme = 0.213 * r + 0.715 * g + 0.072 * b < 130 ? 'dark' : 'light';
+          const linear = (channel) => channel <= 10.31475 ? channel / 3294.6 : ((channel / 255 + 0.055) / 1.055) ** 2.4;
+          theme = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) < 0.22 ? 'dark' : 'light';
           break;
         }
       }
@@ -520,14 +662,16 @@
     refreshing?.controller.abort();
     refreshing = null;
     account = next;
-    latest = read(next.cacheKey);
+    latest = freshest(read(next.cacheKey), quotaRecords.get(next.account)?.latest);
     baseline = null;
     fallback = false;
     turn = null;
     sampleMessage = '';
+    diagnostic = { reason: '账号已切换，等待同步', structure: '' };
     chosenEffort = null;
     requestStarted = 0;
     render();
+    renderAccounts();
     if (stats.open) renderStats();
     if (!host.hidden && preferences.enabled) refresh();
   }
@@ -559,7 +703,7 @@
   }
 
   function prepare(event) {
-    if (!preferences.enabled || host.hidden || !event.target.closest?.(editorSelector) || turn || observedGeneration) return;
+    if (!preferences.enabled || !preferences.afterSend || host.hidden || !event.target.closest?.(editorSelector) || turn || observedGeneration) return;
     if (!baseline || Date.now() - baseline.snapshot.timestamp > minute || baseline.activity !== read(account.activityKey)) {
       refresh();
     }
@@ -567,7 +711,7 @@
 
   function startTurn(editor) {
     syncAccount();
-    if (!preferences.enabled || host.hidden) return;
+    if (!preferences.enabled || !preferences.afterSend || host.hidden) return;
     if (observedGeneration || turn?.started && !turn.finished) return;
     const overlapping = Boolean(turn?.finished);
     if (turn?.timer) clearTimeout(turn.timer);
@@ -627,7 +771,7 @@
     const generating = Boolean(visible(stopSelector));
     const wasGenerating = observedGeneration;
     observedGeneration = generating;
-    if (!preferences.enabled || host.hidden) return;
+    if (!preferences.enabled || !preferences.afterSend || host.hidden) return;
     const candidate = turn;
     const reply = candidate && lastTurnElement(replySelector);
     const newReply = reply && reply !== candidate.lastReply ? reply : null;
@@ -668,13 +812,13 @@
     void finishTurn(candidate).finally(() => { if (turn === candidate) turn = null; });
   }
 
-  document.addEventListener('focusin', prepare);
-  document.addEventListener('input', prepare);
+  document.addEventListener('focusin', prepare, listener);
+  document.addEventListener('input', prepare, listener);
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.repeat) return;
     const editor = event.target.closest?.(editorSelector);
     if (editor) startTurn(editor);
-  }, true);
+  }, { ...listener, capture: true });
   document.addEventListener('click', (event) => {
     const button = event.target.closest?.(sendSelector);
     if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
@@ -691,10 +835,10 @@
     } else if (modelName(label)) {
       chosenEffort = null;
     }
-  }, true);
+  }, { ...listener, capture: true });
   function applySettings(next) {
     preferences = next;
-    if (!preferences.enabled) {
+    if (!preferences.enabled || !preferences.afterSend) {
       turn = null;
       sampleMessage = '';
       if (stats.open) renderStats();
@@ -703,11 +847,17 @@
   }
 
   function popupState() {
-    return { ...preferences, status: syncTime.textContent };
+    return { ...preferences, account: account.account, status: syncTime.textContent, diagnostic };
+  }
+
+  function savePosition(value) {
+    syncPosition = value;
+    save(positionKey, value);
+    void chrome.storage.sync.set({ [syncPositionKey]: value }).catch(() => {});
   }
 
   chrome.runtime.onMessage.addListener((request, sender, respond) => {
-    if (sender.id !== chrome.runtime.id || !request?.action?.startsWith('quota:')) return;
+    if (lifecycle.signal.aborted || sender.id !== chrome.runtime.id || !request?.action?.startsWith('quota:')) return;
     syncAccount();
     if (request.action === 'quota:refresh') {
       Promise.resolve(refresh()).then(() => respond(popupState()));
@@ -716,14 +866,16 @@
     if (request.action === 'quota:settings') {
       const next = {
         enabled: typeof request.enabled === 'boolean' ? request.enabled : preferences.enabled,
+        afterSend: typeof request.afterSend === 'boolean' ? request.afterSend : preferences.afterSend,
         minutes: intervals.includes(request.minutes) ? request.minutes : preferences.minutes,
       };
       save(settingsKey, next);
+      void chrome.storage.sync.set({ [syncSettingsKey]: next }).catch(() => {});
       applySettings(next);
       if (next.enabled && !validSnapshot(latest)) refresh();
     }
     if (request.action === 'quota:reset-position') {
-      save(positionKey, null);
+      savePosition(null);
       restorePosition();
     }
     respond(popupState());
@@ -745,7 +897,71 @@
       turn = null;
       message('检测到另一标签页发送，本轮已跳过。');
     }
+  }, listener);
+
+  function freshest(left, right) {
+    if (!validSnapshot(right)) return left;
+    return !validSnapshot(left) || right.timestamp > left.timestamp ? right : left;
+  }
+
+  function applyQuotaRecord(key, record) {
+    const id = key.match(/^gqm:quota:(\d+)$/)?.[1];
+    if (!id) return false;
+    if (validSnapshot(record?.latest)) {
+      const existing = quotaRecords.get(id);
+      if (!existing || record.latest.timestamp >= existing.latest.timestamp) quotaRecords.set(id, record);
+      if (id === account.account && (!validSnapshot(latest) || record.latest.timestamp > latest.timestamp)) {
+        latest = record.latest;
+        fallback = false;
+      }
+    } else quotaRecords.delete(id);
+    return true;
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (lifecycle.signal.aborted) return;
+    if (area === 'sync') {
+      if (changes[syncSettingsKey]) applySettings(settings(changes[syncSettingsKey].newValue || {}));
+      if (changes[syncPositionKey]) {
+        syncPosition = changes[syncPositionKey].newValue ?? null;
+        restorePosition();
+      }
+      if (changes[badgeKey] || changes[syncSettingsKey]) {
+        lastBadge = undefined;
+        render();
+      }
+      return;
+    }
+    if (area !== 'local') return;
+    let changed = false;
+    for (const [key, { newValue }] of Object.entries(changes)) changed = applyQuotaRecord(key, newValue) || changed;
+    if (changed) renderAccounts();
+    if (changed) render();
   });
+
+  async function loadPreferences() {
+    try {
+      const values = await chrome.storage.sync.get([syncSettingsKey, syncPositionKey]);
+      if (lifecycle.signal.aborted) return;
+      if (values[syncSettingsKey]) applySettings(settings(values[syncSettingsKey]));
+      else if (read(settingsKey)) void chrome.storage.sync.set({ [syncSettingsKey]: preferences }).catch(() => {});
+      if (Object.hasOwn(values, syncPositionKey)) syncPosition = values[syncPositionKey];
+      else {
+        const saved = read(positionKey);
+        if (Number.isFinite(saved?.right) && Number.isFinite(saved?.top)) savePosition(saved);
+      }
+      restorePosition();
+    } catch { /* On-device preferences can be used while sync is unavailable. */ }
+  }
+
+  async function loadQuotaRecords() {
+    try {
+      const stored = await chrome.storage.local.get(null);
+      for (const [key, record] of Object.entries(stored)) applyQuotaRecord(key, record);
+      renderAccounts();
+      render();
+    } catch { /* The host cache can render without extension storage. */ }
+  }
   const colorScheme = matchMedia('(prefers-color-scheme: dark)');
   const observer = new MutationObserver((records) => {
     if (!host.isConnected && document.body) document.body.append(host);
@@ -753,19 +969,36 @@
     if (records.every(({ target }) => host.contains(target) || target instanceof HTMLIFrameElement)) return;
     syncAccount();
     observeTurn();
+    if (!modelFrame) modelFrame = requestAnimationFrame(updateModel);
   });
-  addEventListener('popstate', syncAccount);
-  globalThis.navigation?.addEventListener('currententrychange', syncAccount);
-  addEventListener('pageshow', regainVisibility);
-  addEventListener('pagehide', () => refreshing?.controller.abort());
-  document.addEventListener('visibilitychange', regainVisibility);
-  colorScheme.addEventListener('change', applyTheme);
-  setInterval(() => { if (!document.hidden) { syncAccount(); render(); } }, minute);
+  addEventListener('popstate', syncAccount, listener);
+  globalThis.navigation?.addEventListener('currententrychange', syncAccount, listener);
+  addEventListener('pageshow', regainVisibility, listener);
+  addEventListener('pagehide', () => refreshing?.controller.abort(), listener);
+  document.addEventListener('visibilitychange', regainVisibility, listener);
+  colorScheme.addEventListener('change', applyTheme, listener);
+  const clockTimer = setInterval(() => { if (!document.hidden) { syncAccount(); render(); } }, minute);
+  host.addEventListener('gqm:dispose', () => {
+    lifecycle.abort();
+    observer.disconnect();
+    resizeObserver.disconnect();
+    refreshing?.controller.abort();
+    if (turn?.timer) clearTimeout(turn.timer);
+    turn = null;
+    clearInterval(clockTimer);
+    clearInterval(pollTimer);
+    cancelAnimationFrame(modelFrame);
+    host.remove();
+  }, { once: true });
 
   document.body.append(host);
   applyTheme();
   render();
-  if (preferences.enabled) refresh();
-  schedulePolling();
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'aria-label', 'data-theme'] });
+  void loadQuotaRecords();
+  void loadPreferences().then(() => {
+    if (lifecycle.signal.aborted) return;
+    if (preferences.enabled) refresh();
+    schedulePolling();
+  });
+  observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'aria-label', 'data-theme', 'data-color-scheme', 'style'] });
 })();
