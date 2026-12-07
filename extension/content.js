@@ -598,6 +598,10 @@
 
   const stats = element('details', 'gqm-stats');
   const sampleState = element('div', 'gqm-sample-state');
+  const switchLog = element('section', 'gqm-switch-log');
+  switchLog.hidden = true;
+  const switchList = element('ol', '');
+  switchLog.append(element('strong', '', '切换后首轮'), switchList);
   const tableScroll = element('div', 'gqm-table-scroll');
   const table = element('table');
   table.hidden = true;
@@ -612,7 +616,7 @@
   tableHead.append(headers);
   table.append(tableHead, tableBody);
   tableScroll.append(table);
-  stats.append(element('summary', '', '每轮用量'), sampleState, tableScroll);
+  stats.append(element('summary', '', '每轮用量'), sampleState, tableScroll, switchLog);
   panel.append(actions, stats);
   detail.append(panel);
   host.append(pill, detail);
@@ -632,6 +636,8 @@
   let fallback = false;
   let pollTimer;
   let turn;
+  let lastTurnModel;
+  let pendingModelSwitch;
   function clearTurn() {
     if (turn?.timer) clearTimeout(turn.timer);
     turn = null;
@@ -715,6 +721,19 @@
     }
     tableBody.replaceChildren(...rows);
     table.hidden = !rows.length;
+    const switches = samples.filter((sample) => typeof sample.switchFrom === 'string').slice(-5).reverse();
+    const increment = (value) => Number.isFinite(value) ? `+${format.format(value)} 个百分点` : '—';
+    switchList.replaceChildren(...switches.map((sample) => {
+      const item = element('li', '');
+      const model = `${sample.switchFrom} → ${sample.model}`;
+      const history = sample.previousTurns ? ` · 已载入 ${sample.previousTurns} 轮` : '';
+      const timing = sample.baselineBeforeSwitch ? ' · 基线早于切换' : '';
+      item.append(element('span', '', model + history),
+        element('small', '', `5h ${increment(sample.current)} · 周 ${increment(sample.weekly)}${timing}`));
+      if (Number.isFinite(sample.sampledAt)) item.title = dateClock.format(sample.sampledAt);
+      return item;
+    }));
+    switchLog.hidden = !switches.length;
     sampleState.textContent = sampleMessage || (rows.length ? '以可估算的较紧额度为准' : '发送消息后自动采样。');
     alignDetail();
   }
@@ -820,7 +839,7 @@
       if (!alive() || scope !== account || !data || controller.signal.aborted) return null;
       latest = data;
       fallback = false;
-      if (activity === read(scope.activityKey)) baseline = { snapshot: data, activity };
+      if (activity === read(scope.activityKey)) baseline = { snapshot: data, activity, started };
       return data;
     }).catch((error) => {
       if (alive() && scope === account && !controller.signal.aborted) {
@@ -914,6 +933,7 @@
     sampleMessage = '';
     diagnostic = { reason: '账号已切换，等待同步', structure: '' };
     chosenEffort = null;
+    lastTurnModel = pendingModelSwitch = null;
     requestStarted = 0;
     render();
     renderAccounts();
@@ -954,14 +974,29 @@
     }
   }
 
+  function trackableModel(model) {
+    return model && model !== '自动' && model !== '未识别';
+  }
+
   function startTurn(editor) {
     syncAccount();
     if (!preferences.enabled || !preferences.afterSend || host.hidden) return;
     if (observedGeneration || turn?.started && !turn.finished) return;
     const overlapping = Boolean(turn?.finished);
     if (turn?.timer) clearTimeout(turn.timer);
+    const configurationAtSend = configuration(editor);
+    const path = location.pathname;
+    const selection = pendingModelSwitch?.path === path ? pendingModelSwitch : null;
+    const previousModel = lastTurnModel?.path === path ? lastTurnModel.model
+      : selection?.from;
+    const switched = trackableModel(previousModel) && trackableModel(configurationAtSend.model) &&
+      modelKey(previousModel) !== modelKey(configurationAtSend.model);
     const candidate = {
-      configuration: configuration(editor),
+      path,
+      configuration: configurationAtSend,
+      switchFrom: switched ? previousModel : '',
+      previousTurns: switched ? document.querySelectorAll(querySelector).length : 0,
+      baselineBeforeSwitch: Boolean(selection && baseline?.started < selection.at),
       before: !overlapping && baseline?.activity === read(account.activityKey) && Date.now() - baseline?.snapshot.timestamp <= 90_000 ? baseline.snapshot : null,
       activity: read(account.activityKey),
       lastQuery: lastTurnElement(querySelector),
@@ -1000,7 +1035,11 @@
           if (!active()) return;
           const stored = read(scope.historyKey);
           const samples = Array.isArray(stored) ? stored : [];
-          samples.push({ ...candidate.configuration, current, weekly });
+          const change = candidate.switchFrom ? {
+            switchFrom: candidate.switchFrom, previousTurns: candidate.previousTurns,
+            sampledAt: after.timestamp, baselineBeforeSwitch: candidate.baselineBeforeSwitch,
+          } : {};
+          samples.push({ ...candidate.configuration, current, weekly, ...change });
           save(scope.historyKey, samples.slice(-500));
           clearTurn();
           message('');
@@ -1024,6 +1063,7 @@
     const newQuery = query && query !== candidate.lastQuery;
     const generationStarted = generating && !wasGenerating;
     if ((!candidate || candidate.finished) && generationStarted) {
+      lastTurnModel = pendingModelSwitch = null;
       save(account.activityKey, crypto.randomUUID());
       clearTurn();
       return;
@@ -1036,6 +1076,8 @@
       clearTimeout(candidate.timer);
       candidate.started = true;
       candidate.token = token;
+      lastTurnModel = { path: candidate.path, model: candidate.configuration.model };
+      pendingModelSwitch = null;
       if (candidate.activity !== previousActivity) candidate.before = null;
       message(candidate.before ? '正在采样，等待回复结束…' : '本轮缺少发送前读数，回复后将刷新额度。');
       candidate.timer = setTimeout(guarded(() => {
@@ -1084,7 +1126,22 @@
     if (effort && event.isTrusted) {
       const model = configuration(visible(editorSelector)).model;
       chosenEffort = { model: modelKey(model), effort, path: location.pathname };
-    } else if (modelName(label)) {
+    } else {
+      const target = optionModel(option);
+      if (!target) return;
+      const path = location.pathname;
+      if (event.isTrusted && preferences.enabled && preferences.afterSend && chatPath.test(path) && !freshChatPath.test(path) &&
+        !option.disabled && option.getAttribute('aria-disabled') !== 'true') {
+        const from = configuration(visible(editorSelector)).model;
+        if (trackableModel(from) && modelKey(from) !== modelKey(target)) {
+          const origin = pendingModelSwitch?.path === path ? pendingModelSwitch.from : from;
+          const selection = { path, from: origin, at: Date.now() };
+          pendingModelSwitch = selection;
+          void pause(180).then(guarded(() => {
+            if (pendingModelSwitch === selection && !turn && !observedGeneration && location.pathname === path) refresh();
+          }));
+        }
+      }
       chosenEffort = null;
     }
   }, { capture: true });
@@ -1237,6 +1294,15 @@
   function trackChatNavigation() {
     const path = location.pathname;
     if (path === chatUrl) return;
+    if (turn?.path === chatUrl) {
+      if (freshChatPath.test(chatUrl) && chatPath.test(path) && !freshChatPath.test(path)) {
+        turn.path = path;
+        if (lastTurnModel?.path === chatUrl) lastTurnModel.path = path;
+      } else {
+        clearTurn();
+      }
+    }
+    pendingModelSwitch = null;
     chatUrl = path;
     modelRun++;
     if (freshChatPath.test(path)) requestModelLock();
