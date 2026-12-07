@@ -37,7 +37,7 @@
 用发行 ZIP 更新原来的加载目录，沿用原扩展 ID。下面的脚本需要 Python 3.9+。
 
 ```bash
-python scripts/install-update.py --zip gemini-quota-monitor-v1.2.0.zip --target /path/to/loaded-extension
+python scripts/install-update.py --zip gemini-quota-monitor-v1.2.1.zip --target /path/to/loaded-extension
 ```
 
 脚本会先校验并写入扩展文件，最后写入 `local-update.json`。支持此机制的版本约每分钟读取一次本地标记，确认磁盘版本更高且匹配后重载扩展。首次从 1.1.0 升级需手动重载一次。已打开的 Gemini 标签页需要刷新才能加载新版脚本。浏览器关闭、扩展停用或版本号相同时，自动重载不会触发。
@@ -68,8 +68,8 @@ node scripts/capture-screenshots.mjs
 发布时，更新 `extension/manifest.json` 的版本并提交，然后推送同版本的 `v` 标签。
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.2.1
+git push origin v1.2.1
 ```
 
 GitHub Actions 会检查标签版本、JavaScript 和规则 JSON，只打包 `extension/` 下已跟踪的文件，并将 ZIP 附在对应 Release。Actions 页面也可手动运行同一工作流，只生成供检查的 ZIP 工件。

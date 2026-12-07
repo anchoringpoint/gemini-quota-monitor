@@ -11,7 +11,10 @@
 
   const editorSelector = 'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], input-area-v2 textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label]';
   const sendSelector = 'button.send-button, button[data-test-id="send-button"], button[aria-label="Send message" i], button[aria-label="发送消息"], button[aria-label="傳送訊息"], button[aria-label="发送"], button[aria-label="Send" i]';
-  const stopSelector = 'button.stop-button, button[data-test-id="stop-button"], button[data-test-id="stop-response-button"], button[aria-label^="Stop response" i], button[aria-label^="Stop generating" i], button[aria-label^="停止生成"], button[aria-label^="停止回覆"], button[aria-label^="停止回复"]';
+  const stopSelector = 'button.stop-button, input-area-v2 button.stop, button[data-test-id="stop-button"], button[data-test-id="stop-response-button"], button[aria-label^="Stop response" i], button[aria-label^="Stop generating" i], button[aria-label^="停止回答"], button[aria-label^="停止生成"], button[aria-label^="停止回覆"], button[aria-label^="停止回复"], button[aria-label^="停止回應"]';
+  const querySelector = 'user-query, [data-turn="user"], [data-message-author="user"]';
+  const replySelector = 'model-response, [data-turn="model"], [data-message-author="assistant"]';
+  const completedSelector = '.response-footer.complete, button[aria-label="Good response" i], button[aria-label="Bad response" i], button[aria-label="好的回答"], button[aria-label="不好的回答"], button[aria-label="不错的回答"]';
   const modelSelector = 'bard-mode-switcher button, model-switcher button, button[data-test-id*="model-picker"], button[data-test-id*="model-switcher"], button[data-test-id*="mode-switcher"], button[aria-label*="mode selector" i], button[aria-label*="模式选择器"], button[aria-label*="模式選擇器"]';
   const effortSelector = 'thinking-level-switcher button, button[data-test-id*="thinking-level"], button[data-test-id*="thinking-effort"], button[aria-label*="thinking level" i], button[aria-label*="思考强度"], button[aria-label*="思考程度"], button[aria-label*="思考等级"], button[aria-label*="思考层级"]';
 
@@ -571,14 +574,24 @@
     const candidate = {
       configuration: configuration(editor),
       before: !overlapping && baseline?.activity === read(account.activityKey) && Date.now() - baseline?.snapshot.timestamp <= 90_000 ? baseline.snapshot : null,
+      activity: read(account.activityKey),
+      lastQuery: lastTurnElement(querySelector),
+      lastReply: lastTurnElement(replySelector),
     };
     turn = candidate;
+    message('已检测到发送操作，正在等待 Gemini 确认…');
     candidate.timer = setTimeout(() => {
       if (turn === candidate && !candidate.started) {
         turn = null;
+        message('未确认到对话发送，已请求刷新额度。');
         refresh();
       }
-    }, 4000);
+    }, 12000);
+  }
+
+  function lastTurnElement(selector) {
+    const nodes = document.querySelectorAll(selector);
+    return nodes[nodes.length - 1];
   }
 
   async function finishTurn(candidate) {
@@ -600,6 +613,7 @@
           const samples = Array.isArray(stored) ? stored : [];
           samples.push({ ...candidate.configuration, current, weekly });
           save(scope.historyKey, samples.slice(-500));
+          turn = null;
           message('');
         });
         return;
@@ -611,32 +625,46 @@
 
   function observeTurn() {
     const generating = Boolean(visible(stopSelector));
-    if (generating === observedGeneration) return;
+    const wasGenerating = observedGeneration;
     observedGeneration = generating;
     if (!preferences.enabled || host.hidden) return;
-    if (generating) {
+    const candidate = turn;
+    const reply = candidate && lastTurnElement(replySelector);
+    const newReply = reply && reply !== candidate.lastReply ? reply : null;
+    const query = candidate && lastTurnElement(querySelector);
+    const newQuery = query && query !== candidate.lastQuery;
+    const generationStarted = generating && !wasGenerating;
+    if ((!candidate || candidate.finished) && generationStarted) {
+      save(account.activityKey, crypto.randomUUID());
+      turn = null;
+      return;
+    }
+    if (!candidate || candidate.finished) return;
+    if (!candidate.started && (generationStarted || newQuery || newReply)) {
       const previousActivity = read(account.activityKey);
       const token = crypto.randomUUID();
       save(account.activityKey, token);
-      if (!turn || turn.finished) {
+      clearTimeout(candidate.timer);
+      candidate.started = true;
+      candidate.token = token;
+      if (candidate.activity !== previousActivity) candidate.before = null;
+      message(candidate.before ? '正在采样，等待回复结束…' : '本轮缺少发送前读数，回复后将刷新额度。');
+      candidate.timer = setTimeout(() => {
+        if (turn !== candidate || candidate.finished) return;
         turn = null;
-        return;
-      }
-      clearTimeout(turn.timer);
-      turn.started = true;
-      turn.token = token;
-      if (!turn.before || baseline?.activity !== previousActivity) turn.before = null;
-      message(turn.before ? '正在采样…' : '本轮缺少发送前读数，等待下一轮。');
-      return;
+        message('未确认回复结束，本轮已跳过。');
+        refresh();
+      }, 10 * minute);
     }
-    const candidate = turn;
-    if (!candidate?.started || candidate.finished) return;
+    if (!candidate.started || generating || !(wasGenerating || (newReply && visible(completedSelector, newReply)))) return;
+    clearTimeout(candidate.timer);
     candidate.finished = true;
     if (!candidate.before) {
       turn = null;
       refresh();
       return;
     }
+    message('回复已结束，正在同步额度…');
     void finishTurn(candidate).finally(() => { if (turn === candidate) turn = null; });
   }
 
