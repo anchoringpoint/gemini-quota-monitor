@@ -12,20 +12,40 @@ let releaseCheck;
 let updateTask;
 
 function runNativeUpdate() {
-  if (updateTask) return updateTask;
-  updateTask = new Promise((resolve) => {
+  return new Promise((resolve) => {
     const port = chrome.runtime.connectNative('com.anchoringpoint.gemini_quota_monitor');
     port.onDisconnect.addListener(() => {
       const error = chrome.runtime.lastError?.message || '';
-      resolve(/not found|not registered|access.*forbidden/i.test(error) ? 'setup' : 'failed');
+      resolve(/not found|not registered|access.*forbidden/i.test(error) ? 'setup' : 'connection');
     });
     port.onMessage.addListener((reply) => {
-      resolve(['current', 'updated', 'not-found'].includes(reply?.status) ? reply.status : 'failed');
+      resolve(['current', 'updated', 'not-found', 'network', 'package', 'write'].includes(reply?.status) ? reply.status : 'connection');
       port.disconnect();
     });
     port.postMessage({ action: 'update' });
-  }).catch(() => 'failed').finally(() => { updateTask = undefined; });
+  }).catch(() => 'connection');
+}
+
+function requestUpdate() {
+  if (updateTask) return updateTask;
+  updateTask = (async () => {
+    // A confirmed current version can be reported even when the local helper is unavailable.
+    const latest = await fetchReleaseTag();
+    if (latest && !newer(latest.slice(1), chrome.runtime.getManifest().version)) return 'current';
+    return runNativeUpdate();
+  })().finally(() => { updateTask = undefined; });
   return updateTask;
+}
+
+async function fetchReleaseTag() {
+  try {
+    const response = await fetch(releaseEndpoint, {
+      mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok) return '';
+    const { tag_name: tag } = await response.json();
+    return typeof tag === 'string' && /^v\d{1,5}\.\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/.test(tag) ? tag : '';
+  } catch { return ''; }
 }
 
 function checkLatestRelease() {
@@ -36,16 +56,10 @@ function checkLatestRelease() {
     if (Number.isFinite(stored.checkedAt) && checkedAt - stored.checkedAt < releaseInterval) return stored.tag || '';
     // Record attempts as well as successes, so failures and worker restarts do not cause retries.
     await chrome.storage.local.set({ [releaseKey]: { ...stored, checkedAt } });
-    try {
-      const response = await fetch(releaseEndpoint, {
-        mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000),
-      });
-      if (!response.ok) return stored.tag || '';
-      const { tag_name: tag } = await response.json();
-      if (typeof tag !== 'string' || !/^v\d{1,5}\.\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/.test(tag)) return stored.tag || '';
-      await chrome.storage.local.set({ [releaseKey]: { checkedAt, tag } });
-      return tag;
-    } catch { return stored.tag || ''; }
+    const tag = await fetchReleaseTag();
+    if (!tag) return stored.tag || '';
+    await chrome.storage.local.set({ [releaseKey]: { checkedAt, tag } });
+    return tag;
   })().catch(() => '').finally(() => { releaseCheck = undefined; });
   return releaseCheck;
 }
@@ -106,7 +120,7 @@ void ensureReleaseAlarm().catch(() => {});
 
 chrome.runtime.onMessage.addListener((request, sender, respond) => {
   if (request?.type === 'gqm:native-update' && sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL('popup.html')) {
-    runNativeUpdate().then(respond);
+    requestUpdate().then(respond, () => respond('connection'));
     return true;
   }
   if (request?.type === 'gqm:release-status' && sender.url === chrome.runtime.getURL('popup.html')) {

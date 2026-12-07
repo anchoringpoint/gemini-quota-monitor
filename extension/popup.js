@@ -187,6 +187,10 @@ updateButton.addEventListener('click', async () => {
       updated: '已更新文件，扩展将在约 1 分钟内重载。',
       setup: '请先运行首次设置，注册本地更新助手。',
       'not-found': '未找到此扩展的已加载目录，请重新运行首次设置。',
+      connection: '浏览器未收到本地更新助手的回复，请重新运行首次设置。',
+      network: '本地助手无法连接 GitHub，请检查网络后重试。',
+      package: '无法验证 GitHub 发行包，请从 Releases 查看当前版本。',
+      write: '未能写入扩展文件，请检查目录权限或稍后重试。',
     }[status] || '更新失败，可稍后重试或从 Releases 手动更新。';
   } catch {
     updateStatus.textContent = '更新失败，可稍后重试或从 Releases 手动更新。';

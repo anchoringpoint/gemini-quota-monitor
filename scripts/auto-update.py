@@ -260,15 +260,18 @@ def auto_update(extension_id=None, report=print):
     archive = download(asset['browser_download_url'], {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}, ARCHIVE_LIMIT)
     if asset.get('digest') and asset['digest'] != f'sha256:{sha256(archive).hexdigest()}':
         raise ValueError('The downloaded ZIP does not match its GitHub checksum')
-    failures = 0
+    failure = ''
     for target in pending:
         try:
             installed = update(BytesIO(archive), target, expected_version=latest)
             report(f'已更新 {target} 至 v{installed}。已启用热重载的浏览器通常约 1 分钟内生效。')
-        except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
-            failures += 1
+        except OSError as error:
+            failure = failure or 'write'
             report(f'更新失败：{target}：{error}')
-    return (1, 'failed') if failures else (0, 'updated')
+        except (ValueError, KeyError, TypeError, BadZipFile) as error:
+            failure = 'package'
+            report(f'更新失败：{target}：{error}')
+    return (1, failure) if failure else (0, 'updated')
 
 
 def register_host(enable):
@@ -327,8 +330,10 @@ def serve_host(origin, source, sink):
     try:
         if json.loads(source.read(size)) == {'action': 'update'}:
             _, status = auto_update(match[1], report=lambda message: None)
-    except (OSError, ValueError, KeyError, TypeError, BadZipFile):
-        pass
+    except OSError:
+        status = 'network'
+    except (ValueError, KeyError, TypeError, BadZipFile):
+        status = 'package'
     reply = json.dumps({'status': status}).encode('utf-8')
     sink.write(len(reply).to_bytes(4, sys.byteorder) + reply)
     sink.flush()
