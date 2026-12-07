@@ -24,6 +24,8 @@
   const syncSettingsKey = 'gqm:settings';
   const syncPositionKey = 'gqm:position';
   const badgeKey = 'gqm:badge-enabled';
+  const modelLockKey = 'gqm:model-lock';
+  const modelCatalogKey = 'gqm:model-catalog';
   const lifecycle = new AbortController();
   const listener = { signal: lifecycle.signal };
   function alive() {
@@ -64,6 +66,10 @@
   const completedSelector = '.response-footer.complete, button[aria-label="Good response" i], button[aria-label="Bad response" i], button[aria-label="好的回答"], button[aria-label="不好的回答"], button[aria-label="不错的回答"]';
   const modelSelector = 'bard-mode-switcher button, model-switcher button, button[data-test-id*="model-picker"], button[data-test-id*="model-switcher"], button[data-test-id*="mode-switcher"], button[aria-label*="mode selector" i], button[aria-label*="模式选择器"], button[aria-label*="模式選擇器"]';
   const effortSelector = 'thinking-level-switcher button, button[data-test-id*="thinking-level"], button[data-test-id*="thinking-effort"], button[aria-label*="thinking level" i], button[aria-label*="思考强度"], button[aria-label*="思考程度"], button[aria-label*="思考等级"], button[aria-label*="思考层级"]';
+  const chatPath = /^\/(?:u\/\d+\/)?app(?:\/[^/]+)?\/?$/;
+  const freshChatPath = /^\/(?:u\/\d+\/)?app\/?$/;
+  const pickerMenu = '[role="menu"], [role="listbox"], .mat-mdc-menu-panel, [data-test-id*="model-menu"], [data-test-id*="thinking-menu"]';
+  const menuOption = '[role="menuitem"], [role="menuitemradio"], [role="option"], mat-option, [data-model-name], button';
 
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -223,17 +229,154 @@
 
   let chosenEffort;
 
-  function configuration(editor) {
+  function modelControl(editor) {
     const composer = editor?.closest('input-area-v2, input-area, .input-area-container, .input-area, form');
     const fallback = composer && [...composer.querySelectorAll('button[aria-haspopup="menu"], button[aria-haspopup="true"]')]
       .find((button) => button.getClientRects().length && modelName(controlLabel(button)));
-    const control = visible(modelSelector) || fallback;
+    return visible(modelSelector) || fallback;
+  }
+
+  function configuration(editor) {
+    const control = modelControl(editor);
     const label = controlLabel(control);
-    const model = modelName(label) || '未识别';
+    const model = modelName(label) || optionModel(control) || catalog.find((name) => label.toLowerCase().includes(name.toLowerCase())) || '未识别';
     const explicitEffort = effortName(controlLabel(visible(effortSelector))) || effortName(label);
     const remembered = chosenEffort?.model === model && chosenEffort.path === location.pathname ? chosenEffort.effort : '';
     const effort = model === '自动' ? '自动' : explicitEffort || remembered || '未识别';
     return { model, effort };
+  }
+
+  let modelLock = { model: '', effort: '' };
+  let modelRun = 0;
+  let catalog = [];
+  let catalogReady = false;
+  let chatUrl = location.pathname;
+
+  function lockSettings(value) {
+    return { model: typeof value?.model === 'string' ? value.model.trim().slice(0, 64) : '',
+      effort: ['低', '中', '高'].includes(value?.effort) ? value.effort : '' };
+  }
+
+  function modelKey(label) {
+    return label.trim().toLowerCase().replace(/^(?:gemini\s+)?\d+(?:\.\d+)?\s+(?=hydrogen$|neon$|carbon$)/, '');
+  }
+
+  function optionModel(node) {
+    if (!node) return '';
+    const explicit = node.getAttribute('data-model-name') || node.querySelector('[data-model-name]')?.getAttribute('data-model-name');
+    const label = (explicit || node.getAttribute('aria-label') || node.innerText || '').trim();
+    const line = label.split('\n')[0].trim().replace(/\s+(?:·\s*)?(?:低|中|高|low|medium|high)$/i, '');
+    if (!line) return '';
+    return modelName(line) || (explicit && explicit.length <= 64 ? explicit : /^Gemini [A-Za-z0-9][A-Za-z0-9 .+-]{1,50}$/.test(line) ? line : modelName(label));
+  }
+
+  function optionEffort(node) {
+    const line = (node.innerText || node.getAttribute('aria-label') || '').trim().split('\n')[0];
+    const level = line.match(/^(?:低|中|高)(?=$|[\s·（(]|强度|档)|^(?:Low|Medium|High)\b/i)?.[0];
+    return level ? effortName(level) : '';
+  }
+
+  function visibleMenus() {
+    return [...document.querySelectorAll(pickerMenu)].filter((node) => node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
+  }
+
+  function ownedMenus(control) {
+    const id = control?.getAttribute('aria-controls') || control?.getAttribute('aria-owns');
+    return visibleMenus().filter((node) => node.id === id || (control?.getAttribute('aria-expanded') === 'true' && !id));
+  }
+
+  function optionsIn(menus) {
+    const candidates = menus.flatMap((node) => [...node.querySelectorAll(menuOption)]);
+    return [...new Set(candidates)].filter((node) => !node.disabled && node.getAttribute('aria-disabled') !== 'true' && node.getClientRects().length);
+  }
+
+  function rememberModels(names) {
+    if (!catalogReady || !alive()) return;
+    const next = [...new Map([...catalog, ...names.filter(Boolean)].map((name) => [modelKey(name), name])).values()].slice(0, 40);
+    if (next.join('\n') === catalog.join('\n')) return;
+    catalog = next;
+    void chrome.storage.local.set({ [modelCatalogKey]: next }).catch(() => {});
+  }
+
+  async function waitForModel(check, active) {
+    for (let poll = 0; poll < 7 && active(); poll++) {
+      const result = check();
+      if (result) return result;
+      await pause(100);
+    }
+    return null;
+  }
+
+  async function openPicker(control, active) {
+    if (!control || !active()) return [];
+    const own = ownedMenus(control);
+    if (own.length) return own;
+    const previous = visibleMenus();
+    if (previous.length) return [];
+    control.click();
+    return (await waitForModel(() => {
+      const menus = [...new Set([...ownedMenus(control), ...visibleMenus().filter((node) => !previous.includes(node))])];
+      return optionsIn(menus).length ? menus : null;
+    }, active)) || [];
+  }
+
+  function requestModelLock() {
+    const initialPath = location.pathname;
+    if (!modelLock.model || !chatPath.test(initialPath)) return;
+    const run = ++modelRun;
+    const target = modelLock;
+    const active = () => alive() && run === modelRun && initialPath === location.pathname;
+    const editor = () => visible(editorSelector);
+    const matches = () => {
+      const selected = configuration(editor());
+      return modelKey(selected.model) === modelKey(target.model) && (!target.effort || selected.effort === target.effort);
+    };
+    void (async () => {
+      await pause(220);
+      for (let attempt = 0; attempt < 3 && active() && !matches(); attempt++) {
+        const picker = await waitForModel(() => modelControl(editor()), active);
+        if (!picker || !active() || visible(stopSelector)) return;
+        const current = configuration(editor());
+        if (modelKey(current.model) !== modelKey(target.model)) {
+          const menus = await openPicker(picker, active);
+          if (!active()) return;
+          const choices = optionsIn(menus);
+          rememberModels(choices.map(optionModel));
+          const model = choices.find((node) => modelKey(optionModel(node)) === modelKey(target.model));
+          if (!model) {
+            if (menus.length && picker.getAttribute('aria-expanded') === 'true') picker.click();
+            await pause(180);
+            continue;
+          }
+          model.click();
+          await waitForModel(() => matches() || optionsIn(visibleMenus()).some(optionEffort), active);
+          if (!target.effort && active() && matches()) {
+            await pause(350);
+            if (active() && ownedMenus(picker).some((menu) => optionsIn([menu]).some(optionEffort))) picker.click();
+            return;
+          }
+        }
+        if (!active() || matches()) return;
+        if (!target.effort) { await pause(180); continue; }
+        const currentPicker = modelControl(editor());
+        const effortPicker = visible(effortSelector) || currentPicker;
+        let menus = visibleMenus();
+        if (!optionsIn(menus).some(optionEffort)) menus = await openPicker(effortPicker, active);
+        if (!active()) return;
+        if (!optionsIn(menus).some(optionEffort)) {
+          const row = optionsIn(menus).find((node) => modelKey(optionModel(node)) === modelKey(target.model));
+          if (row) row.click();
+        }
+        const choice = await waitForModel(() => optionsIn([...new Set([...menus.filter((node) => node.isConnected), ...ownedMenus(effortPicker), ...ownedMenus(currentPicker)])])
+          .find((node) => optionEffort(node) === target.effort), active);
+        if (!active()) return;
+        if (choice) {
+          choice.click();
+          if (await waitForModel(matches, active)) return;
+        } else if (menus.length && effortPicker?.getAttribute('aria-expanded') === 'true') effortPicker.click();
+        await pause(180);
+      }
+    })().catch(() => { /* A replaced or unsupported Gemini menu can be left to the user. */ });
   }
 
   function measuredDelta(before, after, prefix) {
@@ -466,7 +609,13 @@
   function updateModel() {
     modelFrame = 0;
     if (!alive()) return;
-    const { model, effort } = configuration(visible(editorSelector));
+    const editor = visible(editorSelector);
+    const { model, effort } = configuration(editor);
+    const picker = modelControl(editor);
+    if (picker && catalogReady) {
+      const menus = [...new Set([...ownedMenus(picker), ...visibleMenus().filter((node) => node.matches('[data-test-id*="model-menu"]'))])];
+      rememberModels([optionModel(picker), ...optionsIn(menus).map(optionModel)]);
+    }
     const label = model === '未识别' ? '' : effort === '未识别' || effort === model ? model : `${model} · ${effort}`;
     if (pillModel.textContent !== label) pillModel.textContent = label;
     pillModel.hidden = fallback || !label;
@@ -559,7 +708,7 @@
     const current = data && resetTime(data.currentReset, data.timestamp, true);
     const weekly = data && resetTime(data.weeklyReset, data.timestamp);
     const hoursLeft = current ? (current - Date.now()) / (60 * minute) : null;
-    const currentLabel = hoursLeft === null ? '' : hoursLeft <= 0 ? '待同步' : hoursLeft < 0.05 ? '剩余 <0.1h' : `剩余 ${Number(hoursLeft.toFixed(1))}h`;
+    const currentLabel = hoursLeft === null ? '' : hoursLeft <= 0 ? '待同步' : hoursLeft < 0.05 ? '<0.1h' : `${Number(hoursLeft.toFixed(1))}h`;
     const weeklyLabel = shortCountdown(weekly);
     if (data) {
       const currentPct = percentage(data.currentPct) === null ? '—' : data.currentPct;
@@ -862,6 +1011,13 @@
     if (editor) startTurn(editor);
   }, { capture: true });
   listen(document, 'click', (event) => {
+    const control = event.target.closest?.('a, button, [role="button"]');
+    const actionLabel = control && (control.getAttribute('aria-label') || control.innerText || '').trim();
+    const newChat = /^(?:发起新对话|开始新对话|新对话|新建对话|新增對話|開始新對話|New chat|Start a new chat)(?:\s*[（(].*[）)])?$/i.test(actionLabel || '') ||
+      control?.matches('[data-test-id="new-chat-button"], [data-test-id="new-conversation-button"]');
+    if (event.isTrusted && newChat && freshChatPath.test(location.pathname)) {
+      requestModelLock();
+    }
     const button = event.target.closest?.(sendSelector);
     if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
       startTurn(visible(editorSelector));
@@ -877,6 +1033,11 @@
     } else if (modelName(label)) {
       chosenEffort = null;
     }
+  }, { capture: true });
+  listen(document, 'pointerdown', (event) => { if (event.isTrusted) modelRun++; }, { capture: true });
+  listen(document, 'input', (event) => { if (event.isTrusted && event.target.closest?.(editorSelector)) modelRun++; }, { capture: true });
+  listen(document, 'keydown', (event) => {
+    if (event.isTrusted && (event.key === 'Escape' || event.target.closest?.(editorSelector))) modelRun++;
   }, { capture: true });
   function applySettings(next) {
     preferences = next;
@@ -965,6 +1126,10 @@
 
   const onStorage = guarded((changes, area) => {
     if (area === 'sync') {
+      if (changes[modelLockKey]) {
+        modelLock = lockSettings(changes[modelLockKey].newValue);
+        modelRun++;
+      }
       if (changes[syncSettingsKey]) applySettings(settings(changes[syncSettingsKey].newValue || {}));
       if (changes[syncPositionKey]) {
         syncPosition = changes[syncPositionKey].newValue ?? null;
@@ -977,6 +1142,7 @@
       return;
     }
     if (area !== 'local') return;
+    if (Array.isArray(changes[modelCatalogKey]?.newValue)) catalog = changes[modelCatalogKey].newValue;
     let changed = false;
     for (const [key, { newValue }] of Object.entries(changes)) changed = applyQuotaRecord(key, newValue) || changed;
     if (changed) renderAccounts();
@@ -987,8 +1153,9 @@
 
   async function loadPreferences() {
     try {
-      const values = await chrome.storage.sync.get([syncSettingsKey, syncPositionKey]);
+      const values = await chrome.storage.sync.get([syncSettingsKey, syncPositionKey, modelLockKey]);
       if (!alive()) return;
+      modelLock = lockSettings(values[modelLockKey]);
       if (values[syncSettingsKey]) applySettings(settings(values[syncSettingsKey]));
       else if (read(settingsKey)) void chrome.storage.sync.set({ [syncSettingsKey]: preferences }).catch(() => {});
       if (Object.hasOwn(values, syncPositionKey)) syncPosition = values[syncPositionKey];
@@ -1004,22 +1171,35 @@
     try {
       const stored = await chrome.storage.local.get(null);
       if (!alive()) return;
+      catalog = Array.isArray(stored[modelCatalogKey]) ? stored[modelCatalogKey] : [];
+      catalogReady = true;
       for (const [key, record] of Object.entries(stored)) applyQuotaRecord(key, record);
       renderAccounts();
       render();
     } catch { /* The host cache can render without extension storage. */ }
   }
   const colorScheme = matchMedia('(prefers-color-scheme: dark)');
+  function trackChatNavigation() {
+    const path = location.pathname;
+    if (path === chatUrl) return;
+    chatUrl = path;
+    modelRun++;
+    if (freshChatPath.test(path)) requestModelLock();
+  }
+
   const observer = new MutationObserver(guarded((records) => {
     if (!host.isConnected && document.body) document.body.append(host);
     if (records.some(({ target }) => target === document.body || target === document.documentElement)) applyTheme();
     if (records.every(({ target }) => host.contains(target) || target instanceof HTMLIFrameElement)) return;
     syncAccount();
+    trackChatNavigation();
     observeTurn();
     if (!modelFrame) modelFrame = requestAnimationFrame(updateModel);
   }));
   listen(window, 'popstate', syncAccount);
   listen(globalThis.navigation, 'currententrychange', syncAccount);
+  listen(globalThis.navigation, 'currententrychange', trackChatNavigation);
+  listen(window, 'popstate', trackChatNavigation);
   listen(window, 'pageshow', regainVisibility);
   listen(window, 'pagehide', () => refreshing?.controller.abort());
   listen(document, 'visibilitychange', regainVisibility);
@@ -1049,6 +1229,10 @@
   render();
   void loadQuotaRecords();
   void loadPreferences().then(guarded(() => {
+    if (!document.documentElement.hasAttribute('data-gqm-model-default')) {
+      document.documentElement.setAttribute('data-gqm-model-default', '');
+      requestModelLock();
+    }
     if (preferences.enabled) refresh();
     schedulePolling();
   }));

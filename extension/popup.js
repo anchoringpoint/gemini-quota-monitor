@@ -14,6 +14,10 @@ const chart = document.getElementById('chart');
 const chartAccount = document.getElementById('chart-account');
 const settingsKey = 'gqm:settings';
 const badgeKey = 'gqm:badge-enabled';
+const modelLockKey = 'gqm:model-lock';
+const modelCatalogKey = 'gqm:model-catalog';
+const defaultModel = document.getElementById('default-model');
+const defaultEffort = document.getElementById('default-effort');
 let tabId;
 let state;
 
@@ -89,8 +93,38 @@ async function initialize() {
   let next = await send('state');
   if (!next && await chrome.runtime.sendMessage({ type: 'gqm:attach', tabId }).catch(() => false)) next = await send('state');
   showState(next);
-  await Promise.all([drawChart(), showSettings()]);
+  await Promise.all([drawChart(), showSettings(), showModelDefaults()]);
 }
+
+async function showModelDefaults() {
+  const [syncValues, localValues] = await Promise.all([chrome.storage.sync.get(modelLockKey), chrome.storage.local.get(modelCatalogKey)]);
+  const model = syncValues[modelLockKey]?.model || '';
+  const stored = localValues[modelCatalogKey];
+  const choices = new Map();
+  for (const name of ['Hydrogen', 'Carbon', 'Neon', ...(Array.isArray(stored) ? stored : []), model]) {
+    if (typeof name === 'string' && name.trim() && name.length <= 64 && !choices.has(name.toLowerCase())) choices.set(name.toLowerCase(), name);
+  }
+  defaultModel.replaceChildren(...[['', '不锁定'], ...[...choices.values()].map((name) => [name, name])].map(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }));
+  defaultModel.value = choices.get(model.toLowerCase()) || '';
+  defaultEffort.value = model ? syncValues[modelLockKey]?.effort || '' : '';
+  defaultModel.disabled = false;
+  defaultEffort.disabled = !defaultModel.value;
+}
+
+function saveModelDefaults() {
+  const model = defaultModel.value;
+  defaultEffort.disabled = !model;
+  if (!model) defaultEffort.value = '';
+  void chrome.storage.sync.set({ [modelLockKey]: { model, effort: defaultEffort.value } });
+}
+
+defaultModel.addEventListener('change', saveModelDefaults);
+defaultEffort.addEventListener('change', saveModelDefaults);
 
 refresh.addEventListener('click', async () => {
   refresh.disabled = true;
@@ -126,6 +160,7 @@ copyInfo.addEventListener('click', async () => {
   }
 });
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[modelCatalogKey] || area === 'sync' && changes[modelLockKey]) void showModelDefaults();
   if (area === 'local' && Object.keys(changes).some((key) => key.startsWith('gqm:quota:'))) void drawChart();
   if (area === 'sync') void showSettings();
 });
