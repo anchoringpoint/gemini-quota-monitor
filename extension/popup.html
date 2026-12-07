@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gemini 用量</title>
+  <style>
+    :root { color-scheme: light dark; font: 13px/1.5 "Segoe UI", system-ui, sans-serif; }
+    body { width: 260px; margin: 0; color: CanvasText; background: Canvas; }
+    main { padding: 12px; }
+    section, footer { padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, Canvas); }
+    section:first-child { padding-top: 0; }
+    footer { border: 0; padding-bottom: 0; }
+    .line { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .line + .line { margin-top: 5px; }
+    label { cursor: pointer; }
+    button, select { font: inherit; }
+    button, select { border: 1px solid color-mix(in srgb, CanvasText 25%, Canvas); border-radius: 6px; padding: 3px 7px; background: Canvas; color: CanvasText; }
+    button:not(:disabled), select:not(:disabled) { cursor: pointer; }
+    button:disabled, select:disabled { opacity: .6; }
+    a { color: LinkText; }
+    #sync { font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="line" aria-label="同步">
+      <span id="sync" role="status">读取中…</span><button id="refresh" type="button" disabled>立即刷新</button>
+    </section>
+    <section aria-label="自动刷新">
+      <label class="line"><span>自动刷新</span><input id="enabled" type="checkbox" disabled></label>
+      <label class="line"><span>轮询间隔</span><select id="interval" disabled>
+        <option value="1">1 分钟</option><option value="3">3 分钟</option>
+        <option value="5">5 分钟</option><option value="10">10 分钟</option>
+      </select></label>
+    </section>
+    <footer class="line">
+      <button id="reset" type="button" disabled>重置胶囊位置</button>
+      <a href="https://github.com/anchoringpoint/gemini-quota-monitor" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

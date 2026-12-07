@@ -1,15 +1,13 @@
 (() => {
   'use strict';
 
-  if (self !== top || /^\/usage\/?$/.test(location.pathname)) return;
+  const usagePath = /^\/(?:u\/([0-9]+)\/)?usage\/?$/;
+  if (self !== top || usagePath.test(location.pathname) || document.getElementById('gemini-quota-monitor')) return;
 
-  const usageUrl = 'https://gemini.google.com/usage';
-  const cacheKey = 'gemini_quota_cache_v3';
+  const settingsKey = 'gemini_quota_settings_v1';
   const positionKey = 'gemini_quota_pos_v3';
-  const historyKey = 'gemini_quota_samples_v1';
-  const activityKey = 'gemini_quota_activity_v1';
-  const refreshInterval = 180000;
   const minute = 60000;
+  const intervals = [1, 3, 5, 10];
 
   const editorSelector = 'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], input-area-v2 textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label]';
   const sendSelector = 'button.send-button, button[data-test-id="send-button"], button[aria-label="Send message" i], button[aria-label="发送消息"], button[aria-label="傳送訊息"], button[aria-label="发送"], button[aria-label="Send" i]';
@@ -25,8 +23,44 @@
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage is optional. */ }
   }
 
+  function accountOf(url) {
+    const id = url.pathname.match(/^\/u\/([0-9]+)(?:\/|$)/)?.[1] ?? url.searchParams.get('authuser');
+    return /^\d+$/.test(id || '') ? String(Number(id)) : '0';
+  }
+
+  function accountState(url) {
+    const account = accountOf(url);
+    const scopedPath = account !== '0' || /^\/u\/0(?:\/|$)/.test(url.pathname);
+    const usageUrl = new URL(scopedPath ? `/u/${account}/usage` : '/usage', url.origin).href;
+    const suffix = account === '0' ? '' : `_u${account}`;
+    return {
+      account,
+      usageUrl,
+      cacheKey: `gemini_quota_cache_v3${suffix}`,
+      historyKey: `gemini_quota_samples_v1${suffix}`,
+      activityKey: `gemini_quota_activity_v1${suffix}`,
+    };
+  }
+
+  function settings() {
+    const stored = read(settingsKey);
+    return { enabled: stored?.enabled !== false, minutes: intervals.includes(stored?.minutes) ? stored.minutes : 3 };
+  }
+
+  function percentage(value) {
+    const match = typeof value === 'string' && value.match(/^(\d+(?:[.,]\d+)?)%$/);
+    if (!match) return null;
+    const amount = Number(match[1].replace(',', '.'));
+    return amount <= 100 ? amount : null;
+  }
+
+  function validSnapshot(data) {
+    return Number.isFinite(data?.timestamp) && (percentage(data.currentPct) !== null || percentage(data.weeklyPct) !== null);
+  }
+
   function parseQuota(text) {
-    const sections = [...text.matchAll(/当前用量|目前用量|每[周週]限[额額]|Current usage|Weekly limit/gi)];
+    text = text.normalize('NFKC');
+    const sections = [...text.matchAll(/(?:当前|目前)(?:使用量|用量)|每[周週](?:限[额額]|用量)|Current usage|Weekly (?:limit|usage)/gi)];
     const data = {};
     for (const [index, heading] of sections.entries()) {
       const body = text.slice(heading.index + heading[0].length, sections[index + 1]?.index);
@@ -34,14 +68,17 @@
       if (!percentage) continue;
       const reset = body.match(/(?:重[置設][时時][间間]|Reset time|Resets?(?: on| at)?)\s*[：:]?\s*([^\r\n]+)/i);
       const prefix = /每|weekly/i.test(heading[0]) ? 'weekly' : 'current';
-      data[`${prefix}Pct`] = `${percentage[1] || percentage[2]}%`;
+      const value = `${percentage[1] || percentage[2]}%`;
+      if (Number(value.slice(0, -1).replace(',', '.')) > 100) continue;
+      data[`${prefix}Pct`] = value;
       data[`${prefix}Reset`] = reset?.[1].trim() || '';
     }
     return data.currentPct || data.weeklyPct ? data : null;
   }
 
   function resetTime(text, reference, allowClockOnly = false) {
-    const normalized = (text || '').normalize('NFKC');
+    if (typeof text !== 'string') return null;
+    const normalized = text.normalize('NFKC');
     const date = normalized.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
     const relativeDay = normalized.match(/今天|明天|今日|明日|today|tomorrow/i);
     const time = normalized.match(/(?:(上午|下午)\s*)?(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
@@ -141,9 +178,9 @@
   function measuredDelta(before, after, prefix) {
     const pct = `${prefix}Pct`;
     const reset = `${prefix}Reset`;
-    const first = parseFloat(before[pct]?.replace(',', '.'));
-    const last = parseFloat(after[pct]?.replace(',', '.'));
-    if (!Number.isFinite(first) || !Number.isFinite(last) || first > 100 || last > 100 || last < first) return null;
+    const first = percentage(before[pct]);
+    const last = percentage(after[pct]);
+    if (first === null || last === null || last < first) return null;
     const previousReset = resetTime(before[reset], before.timestamp, prefix === 'current');
     const nextReset = resetTime(after[reset], after.timestamp, prefix === 'current');
     if (previousReset && nextReset && +previousReset !== +nextReset) return null;
@@ -152,117 +189,136 @@
     return Math.round((last - first) * 100) / 100;
   }
 
-  function fetchUsage() {
+  function fetchUsage(account, signal) {
     return new Promise((resolve, reject) => {
       const frame = document.createElement('iframe');
-      frame.src = usageUrl;
+      frame.src = account.usageUrl;
       frame.title = 'Gemini 用量同步';
       frame.tabIndex = -1;
       frame.setAttribute('aria-hidden', 'true');
       frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:600px;visibility:hidden;pointer-events:none;border:0';
       let partial;
+      let firstReading;
+      let finished = false;
 
       function finish(data, message) {
+        if (finished) return;
+        finished = true;
         clearTimeout(timeout);
         clearInterval(poll);
+        signal.removeEventListener('abort', abort);
         frame.remove();
         if (data) resolve({ ...data, timestamp: Date.now() });
         else reject(new Error(message));
       }
 
+      function abort() { finish(null, '同步已取消'); }
+
       const poll = setInterval(() => {
-        const body = frame.contentDocument?.body;
+        const doc = frame.contentDocument;
+        if (!doc?.body || doc.URL === 'about:blank') return;
+        const url = new URL(doc.URL);
+        if (url.origin !== location.origin || !usagePath.test(url.pathname) || accountOf(url) !== account.account) return;
+        const body = doc.body;
         const data = body && parseQuota(body.innerText || body.textContent);
         if (!data) return;
         partial = { ...partial, ...data };
-        if (partial.currentPct && partial.weeklyPct && partial.currentReset && partial.weeklyReset) {
+        firstReading ??= Date.now();
+        if ((partial.currentPct && partial.weeklyPct && partial.currentReset && partial.weeklyReset) || Date.now() - firstReading >= 750) {
           finish(partial);
         }
-      }, 500);
-      const timeout = setTimeout(() => finish(partial, '无法读取用量，请确认已登录且官方用量页可用'), 15000);
-      document.body.append(frame);
+      }, 250);
+      const timeout = setTimeout(() => finish(partial, '暂未读取到用量'), 9000);
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
+      else document.body.append(frame);
     });
   }
 
-  const host = document.createElement('div');
-  host.id = 'gemini-quota-monitor';
-  const shadow = host.attachShadow({ mode: 'open' });
-  const style = new CSSStyleSheet();
-  style.replaceSync(`
-    :host { all: initial; position: fixed; top: 14px; right: clamp(12px, 12vw, 140px);
-      z-index: 99999; color: #e8eaed; font: 12px/1.5 "Google Sans", "Segoe UI", sans-serif;
-      max-width: calc(100vw - 16px); user-select: none; }
-    button, a { font: inherit; color: inherit; }
-    #pill { padding: 4px 9px; border-radius: 999px; cursor: grab; touch-action: none; max-width: 100%; white-space: nowrap; }
-    #pill:active { cursor: grabbing; }
-    #pill, #panel { background: #202124; border: 1px solid #585b60; box-shadow: 0 4px 16px #0005; }
-    #detail { position: absolute; right: 0; top: 100%; padding-top: 7px;
-      min-width: min(198px, calc(100vw - 16px)); max-width: calc(100vw - 16px); width: max-content; display: none; }
-    :host(:hover) #detail, :host(:focus-within) #detail { display: block; }
-    #panel { padding: 8px 10px; border-radius: 10px; }
-    .row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; }
-    .row + .row { margin-top: 4px; }
-    .heading { display: flex; justify-content: space-between; gap: 5px; font-weight: 600; }
-    .reset { color: #bdc1c6; }
-    .remaining { color: #fdd663; grid-column: 2; font-size: 11px; }
-    .actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-    #status { background: none; border: 0; padding: 0; text-align: left; color: #8ab4f8; cursor: pointer; }
-    #status[data-error] { color: #f28b82; }
-    a { color: #bdc1c6; }
-    details { margin-top: 6px; }
-    summary { cursor: pointer; color: #8ab4f8; }
-    #sample-state { color: #bdc1c6; font-size: 11px; max-width: 240px; margin: 4px 0; }
-    .table-scroll { max-height: 180px; overflow: auto; }
-    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-    th, td { border-top: 1px solid #414448; padding: 3px 4px; text-align: right; }
-    th:first-child { text-align: left; }
-  `);
-  shadow.adoptedStyleSheets = [style];
-  shadow.innerHTML = `
-    <button id="pill" type="button" aria-label="Gemini 用量，点击刷新">用量…</button>
-    <div id="detail"><div id="panel">
-      <div class="row">
-        <div class="heading"><span>5h</span><span id="current-pct">—</span></div>
-        <div id="current-reset" class="reset">待定</div>
-        <div id="current-left" class="remaining"></div>
-      </div>
-      <div class="row">
-        <div class="heading"><span>周</span><span id="weekly-pct">—</span></div>
-        <div id="weekly-reset" class="reset">待定</div>
-        <div id="weekly-left" class="remaining"></div>
-      </div>
-      <div class="actions"><button id="status" type="button" aria-live="polite">刷新</button>
-        <a href="${usageUrl}" target="_blank" rel="noopener noreferrer">用量页 ↗</a></div>
-      <details id="stats"><summary>每轮用量</summary>
-        <div id="sample-state"></div>
-        <div class="table-scroll"><table hidden><thead><tr>
-          <th scope="col">模型 · 思考</th><th scope="col">5h 均值</th><th scope="col">周均值</th><th scope="col">轮</th>
-        </tr></thead><tbody></tbody></table></div>
-      </details>
-    </div></div>`;
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
 
-  const pill = shadow.getElementById('pill');
-  const detail = shadow.getElementById('detail');
-  const status = shadow.getElementById('status');
-  const stats = shadow.getElementById('stats');
-  const table = stats.querySelector('table');
-  const sampleState = shadow.getElementById('sample-state');
-  const rows = ['current', 'weekly'].map((prefix) => ({
-    prefix,
-    pct: shadow.getElementById(`${prefix}-pct`),
-    reset: shadow.getElementById(`${prefix}-reset`),
-    remaining: shadow.getElementById(`${prefix}-left`),
-  }));
-  const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const dateClock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  let latest = read(cacheKey);
+  const host = element('div');
+  host.id = 'gemini-quota-monitor';
+  const pill = element('button', 'gqm-pill', '用量…');
+  pill.type = 'button';
+  pill.setAttribute('aria-label', 'Gemini 用量，点击刷新');
+  const detail = element('div', 'gqm-detail');
+  const panel = element('div', 'gqm-panel');
+  const rows = [['current', '5h'], ['weekly', '周']].map(([prefix, name]) => {
+    const row = element('div', 'gqm-row');
+    const heading = element('div', 'gqm-heading');
+    const pct = element('strong', '', '—');
+    const reset = element('span', 'gqm-reset', '待定');
+    const progress = element('progress', 'gqm-progress');
+    progress.max = 100;
+    progress.hidden = true;
+    progress.setAttribute('aria-label', name + '额度');
+    const remaining = element('div', 'gqm-remaining');
+    heading.append(element('span', '', name), pct);
+    row.append(heading, reset, progress, remaining);
+    panel.append(row);
+    return { prefix, pct, reset, remaining, progress };
+  });
+
+  const actions = element('div', 'gqm-actions');
+  const syncTime = element('span', 'gqm-sync', '等待同步');
+  syncTime.setAttribute('aria-live', 'polite');
+  const status = element('button', 'gqm-refresh');
+  status.type = 'button';
+  status.setAttribute('aria-label', '立即刷新');
+  status.title = '立即刷新';
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(svgNS, 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const arrow = document.createElementNS(svgNS, 'path');
+  arrow.setAttribute('d', 'M20 7v5h-5M4 17v-5h5m10.6 0a7.6 7.6 0 0 0-13-5.4M4.4 12a7.6 7.6 0 0 0 13 5.4');
+  icon.append(arrow);
+  status.append(icon);
+  const usageLink = element('a', 'gqm-link', '用量页 ↗');
+  usageLink.target = '_blank';
+  usageLink.rel = 'noopener noreferrer';
+  actions.append(syncTime, status, usageLink);
+
+  const stats = element('details', 'gqm-stats');
+  const sampleState = element('div', 'gqm-sample-state');
+  const tableScroll = element('div', 'gqm-table-scroll');
+  const table = element('table');
+  table.hidden = true;
+  const headers = table.createTHead().insertRow();
+  for (const name of ['模型 · 思考', '5h 均值', '周均值', '轮']) {
+    const th = element('th', '', name);
+    th.scope = 'col';
+    headers.append(th);
+  }
+  table.createTBody();
+  tableScroll.append(table);
+  stats.append(element('summary', '', '每轮用量'), sampleState, tableScroll);
+  panel.append(actions, stats);
+  detail.append(panel);
+  host.append(pill, detail);
+
+  const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const dateClock = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  let account = accountState(new URL(location.href));
+  let latest = read(account.cacheKey);
+  let preferences = settings();
   let baseline;
   let refreshing;
   let requestStarted = 0;
   let sampleMessage = '';
+  let fallback = false;
+  let pollTimer;
+  let turn;
 
   function renderStats() {
-    const samples = read(historyKey) || [];
+    const stored = read(account.historyKey);
+    const samples = Array.isArray(stored) ? stored.filter((sample) => typeof sample?.model === 'string' && typeof sample.effort === 'string') : [];
     const groups = Map.groupBy(samples, ({ model, effort }) => `${model} · ${effort}`);
     const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
     function average(group, field, cell) {
@@ -292,11 +348,21 @@
     alignDetail();
   }
 
-  function position(left, top) {
-    host.style.right = 'auto';
-    host.style.left = `${Math.max(8, Math.min(innerWidth - pill.offsetWidth - 8, left))}px`;
+  function position(right, top) {
+    host.style.right = `${Math.max(8, Math.min(innerWidth - pill.offsetWidth - 8, right))}px`;
     host.style.top = `${Math.max(8, Math.min(innerHeight - pill.offsetHeight - 8, top))}px`;
     alignDetail();
+  }
+
+  function restorePosition() {
+    host.style.removeProperty('right');
+    host.style.removeProperty('top');
+    const saved = read(positionKey);
+    if (Number.isFinite(saved?.right) && Number.isFinite(saved?.top)) position(saved.right, saved.top);
+    else if (Number.isFinite(saved?.left) && Number.isFinite(saved?.top)) {
+      position(innerWidth - saved.left - pill.offsetWidth, saved.top);
+      save(positionKey, { right: parseFloat(host.style.right), top: parseFloat(host.style.top) });
+    } else alignDetail();
   }
 
   function alignDetail() {
@@ -305,7 +371,7 @@
     const left = Math.max(8, Math.min(rect.right - width, innerWidth - width - 8));
     detail.style.left = `${left - rect.left}px`;
     const height = detail.offsetHeight || 130;
-    const above = rect.bottom > innerHeight - height && rect.top > height;
+    const above = rect.bottom > innerHeight - height && rect.top > innerHeight - rect.bottom;
     detail.style.top = above ? 'auto' : '100%';
     detail.style.bottom = above ? '100%' : 'auto';
     detail.style.paddingTop = above ? '0' : '7px';
@@ -313,50 +379,72 @@
   }
 
   function render() {
-    if (!latest) return;
-    const current = resetTime(latest.currentReset, latest.timestamp, true);
-    const weekly = resetTime(latest.weeklyReset, latest.timestamp);
+    const data = !fallback && validSnapshot(latest) ? latest : null;
+    const current = data && resetTime(data.currentReset, data.timestamp, true);
+    const weekly = data && resetTime(data.weeklyReset, data.timestamp);
     const currentLabel = current ? clock.format(current) : '';
     const weeklyLabel = shortCountdown(weekly);
-    pill.textContent = `5h ${latest.currentPct || '—'}${currentLabel ? ` · ${currentLabel}` : ''}｜周 ${latest.weeklyPct || '—'}${weeklyLabel}`;
-    for (const { prefix, pct, reset, remaining } of rows) {
-      const value = latest[`${prefix}Pct`];
-      const amount = parseFloat(value?.replace(',', '.'));
+    if (data) {
+      const currentPct = percentage(data.currentPct) === null ? '—' : data.currentPct;
+      const weeklyPct = percentage(data.weeklyPct) === null ? '—' : data.weeklyPct;
+      pill.textContent = `5h ${currentPct}${currentLabel ? ` · ${currentLabel}` : ''}｜周 ${weeklyPct}${weeklyLabel}`;
+    } else pill.textContent = fallback ? '查看额度 ↗' : '用量…';
+    pill.setAttribute('aria-label', fallback ? '查看额度，在新标签打开' : 'Gemini 用量，点击刷新');
+    usageLink.href = account.usageUrl;
+    for (const { prefix, pct, reset, remaining, progress } of rows) {
+      const value = data?.[`${prefix}Pct`];
+      const amount = percentage(value);
       const target = prefix === 'current' ? current : weekly;
       const left = countdown(target);
-      pct.textContent = value || '—';
-      pct.style.color = amount >= 90 ? '#f28b82' : amount >= 70 ? '#fdd663' : value ? '#81c995' : '#bdc1c6';
-      const label = target ? dateClock.format(target) : latest[`${prefix}Reset`];
-      reset.textContent = label || '待定';
+      pct.textContent = amount === null ? '—' : value;
+      progress.hidden = amount === null;
+      progress.value = amount ?? 0;
+      progress.dataset.level = amount >= 90 ? 'high' : amount >= 70 ? 'near' : 'normal';
+      const rawReset = data?.[`${prefix}Reset`];
+      const label = target ? dateClock.format(target) : typeof rawReset === 'string' ? rawReset : '';
+      reset.textContent = label ? `${label} 重置` : '重置待定';
       remaining.textContent = left.startsWith('已到') || !left ? left : `剩余 ${left}`;
     }
-    const rect = host.getBoundingClientRect();
-    if (host.style.left) position(rect.left, rect.top);
-    else alignDetail();
+    if (!drag) restorePosition();
+    syncTime.textContent = refreshing ? '同步中…' : fallback ? '暂未读取到用量' : data ? `同步于 ${clock.format(data.timestamp)}` : '等待同步';
+    status.disabled = Boolean(refreshing);
   }
 
   function refresh() {
-    if (refreshing || !host.isConnected) return refreshing;
+    if (refreshing || !host.isConnected || host.hidden) return refreshing?.result;
+    const scope = account;
+    const controller = new AbortController();
     requestStarted = Date.now();
-    const activity = read(activityKey);
-    status.removeAttribute('data-error');
-    status.textContent = '同步中…';
-    refreshing = fetchUsage().then((data) => {
-      latest = data;
-      if (activity === read(activityKey)) baseline = { snapshot: data, activity };
-      save(cacheKey, data);
-      render();
-      status.textContent = `↻ ${clock.format(data.timestamp)}`;
-      status.title = '点击刷新';
+    const started = requestStarted;
+    const activity = read(scope.activityKey);
+    const load = async () => {
+      if (controller.signal.aborted) return null;
+      const cached = read(scope.cacheKey);
+      if (validSnapshot(cached) && cached.timestamp >= started && read(scope.activityKey) === activity) return cached;
+      const data = await fetchUsage(scope, controller.signal);
+      save(scope.cacheKey, data);
       return data;
-    }).catch((error) => {
-      if (!latest) pill.textContent = '用量不可用 ↻';
-      status.setAttribute('data-error', '');
-      status.textContent = '重试';
-      status.title = error.message;
+    };
+    const result = navigator.locks.request(scope.cacheKey, { signal: controller.signal }, load).then((data) => {
+      if (scope !== account || !data || controller.signal.aborted) return null;
+      latest = data;
+      fallback = false;
+      if (activity === read(scope.activityKey)) baseline = { snapshot: data, activity };
+      return data;
+    }).catch(() => {
+      if (scope === account && !controller.signal.aborted) {
+        baseline = null;
+        fallback = true;
+      }
       return null;
-    }).finally(() => { refreshing = null; });
-    return refreshing;
+    }).finally(() => {
+      if (refreshing?.result !== result) return;
+      refreshing = null;
+      render();
+    });
+    refreshing = { controller, result };
+    render();
+    return result;
   }
 
   let drag;
@@ -374,20 +462,23 @@
     const top = event.clientY - drag.y;
     if (!moved && Math.hypot(left - drag.left, top - drag.top) < 5) return;
     moved = true;
-    position(left, top);
+    position(innerWidth - left - pill.offsetWidth, top);
   });
   function endDrag(event) {
     if (drag?.id !== event.pointerId) return;
     drag = null;
     if (moved) {
-      const { left, top } = host.getBoundingClientRect();
-      save(positionKey, { left, top });
+      const rect = host.getBoundingClientRect();
+      save(positionKey, { right: innerWidth - rect.right, top: rect.top });
     }
   }
   pill.addEventListener('pointerup', endDrag);
   pill.addEventListener('pointercancel', endDrag);
   pill.addEventListener('click', (event) => {
-    if (!moved || event.detail === 0) refresh();
+    if (!moved || event.detail === 0) {
+      if (fallback) window.open(account.usageUrl, '_blank', 'noopener,noreferrer');
+      else refresh();
+    }
     moved = false;
   });
   status.addEventListener('click', refresh);
@@ -395,27 +486,64 @@
   host.addEventListener('pointerenter', alignDetail);
   host.addEventListener('focusin', alignDetail);
   new ResizeObserver(alignDetail).observe(detail);
-  addEventListener('resize', () => {
-    const { left, top } = host.getBoundingClientRect();
-    if (host.style.left) position(left, top);
-    else alignDetail();
-  });
+  addEventListener('resize', restorePosition);
 
-  document.body.append(host);
-  const saved = read(positionKey);
-  if (Number.isFinite(saved?.left) && Number.isFinite(saved?.top)) position(saved.left, saved.top);
-  render();
-  refresh();
+  function applyTheme() {
+    const tokens = [document.documentElement.dataset.theme, document.body?.dataset.theme, document.documentElement.className, document.body?.className].join(' ');
+    let theme = tokens.match(/(?:^|\s)(?:theme-)?(light|dark)(?:-theme|\s|$)/i)?.[1].toLowerCase();
+    if (!theme) {
+      for (const surface of [document.body, document.documentElement]) {
+        if (!surface) continue;
+        const [r, g, b, a] = getComputedStyle(surface).backgroundColor.match(/[\d.]+/g)?.map(Number) || [];
+        if (Number.isFinite(b) && (a ?? 1) > 0.9) {
+          theme = 0.213 * r + 0.715 * g + 0.072 * b < 130 ? 'dark' : 'light';
+          break;
+        }
+      }
+    }
+    if (theme) host.dataset.theme = theme;
+    else delete host.dataset.theme;
+  }
+
+  function syncAccount() {
+    const next = accountState(new URL(location.href));
+    const isUsagePage = usagePath.test(location.pathname);
+    if (host.hidden === isUsagePage && account.usageUrl === next.usageUrl) return;
+    host.hidden = isUsagePage;
+    refreshing?.controller.abort();
+    refreshing = null;
+    account = next;
+    latest = read(next.cacheKey);
+    baseline = null;
+    fallback = false;
+    turn = null;
+    sampleMessage = '';
+    chosenEffort = null;
+    requestStarted = 0;
+    render();
+    if (stats.open) renderStats();
+    if (!host.hidden && preferences.enabled) refresh();
+  }
+
+  function schedulePolling() {
+    clearInterval(pollTimer);
+    if (!preferences.enabled) return;
+    pollTimer = setInterval(pollIfDue, preferences.minutes * minute);
+  }
+
+  function pollIfDue() {
+    syncAccount();
+    const lastSync = Math.max(requestStarted, latest?.timestamp || 0);
+    if (preferences.enabled && !turn && !observedGeneration && Date.now() - lastSync >= preferences.minutes * minute) refresh();
+  }
 
   const regainVisibility = () => {
     if (document.hidden) return;
+    syncAccount();
     render();
-    if (Date.now() - requestStarted >= refreshInterval) refresh();
+    pollIfDue();
   };
-  setInterval(regainVisibility, minute);
-  document.addEventListener('visibilitychange', regainVisibility);
 
-  let turn;
   let observedGeneration = Boolean(visible(stopSelector));
 
   function message(text) {
@@ -424,19 +552,21 @@
   }
 
   function prepare(event) {
-    if (!event.target.closest?.(editorSelector) || turn || observedGeneration) return;
-    if (!baseline || Date.now() - baseline.snapshot.timestamp > minute || baseline.activity !== read(activityKey)) {
+    if (!preferences.enabled || host.hidden || !event.target.closest?.(editorSelector) || turn || observedGeneration) return;
+    if (!baseline || Date.now() - baseline.snapshot.timestamp > minute || baseline.activity !== read(account.activityKey)) {
       refresh();
     }
   }
 
   function startTurn(editor) {
+    syncAccount();
+    if (!preferences.enabled || host.hidden) return;
     if (observedGeneration || turn?.started && !turn.finished) return;
     const overlapping = Boolean(turn?.finished);
     if (turn?.timer) clearTimeout(turn.timer);
     const candidate = {
       configuration: configuration(editor),
-      before: !overlapping && baseline?.activity === read(activityKey) && Date.now() - baseline?.snapshot.timestamp <= 90_000 ? baseline.snapshot : null,
+      before: !overlapping && baseline?.activity === read(account.activityKey) && Date.now() - baseline?.snapshot.timestamp <= 90_000 ? baseline.snapshot : null,
     };
     turn = candidate;
     candidate.timer = setTimeout(() => {
@@ -448,21 +578,24 @@
   }
 
   async function finishTurn(candidate) {
+    const scope = account;
+    const active = () => turn === candidate && scope === account && candidate.token === read(scope.activityKey);
     await new Promise((resolve) => setTimeout(resolve, 5000));
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (turn !== candidate || candidate.token !== read(activityKey)) return;
-      if (refreshing) await refreshing;
-      if (turn !== candidate || candidate.token !== read(activityKey)) return;
+      if (!active()) return;
+      if (refreshing) await refreshing.result;
+      if (!active()) return;
       const after = await refresh();
-      if (turn !== candidate || candidate.token !== read(activityKey)) return;
-      const current = after && measuredDelta(candidate.before, after, 'current');
-      const weekly = after && measuredDelta(candidate.before, after, 'weekly');
+      if (!active()) return;
+      const current = after ? measuredDelta(candidate.before, after, 'current') : null;
+      const weekly = after ? measuredDelta(candidate.before, after, 'weekly') : null;
       if ((current > 0 || weekly > 0) || (attempt === 2 && (current !== null || weekly !== null))) {
-        await navigator.locks.request(historyKey, () => {
-          if (turn !== candidate || candidate.token !== read(activityKey)) return;
-          const samples = read(historyKey) || [];
+        await navigator.locks.request(scope.historyKey, () => {
+          if (!active()) return;
+          const stored = read(scope.historyKey);
+          const samples = Array.isArray(stored) ? stored : [];
           samples.push({ ...candidate.configuration, current, weekly });
-          save(historyKey, samples.slice(-500));
+          save(scope.historyKey, samples.slice(-500));
           message('');
         });
         return;
@@ -476,10 +609,11 @@
     const generating = Boolean(visible(stopSelector));
     if (generating === observedGeneration) return;
     observedGeneration = generating;
+    if (!preferences.enabled || host.hidden) return;
     if (generating) {
-      const previousActivity = read(activityKey);
+      const previousActivity = read(account.activityKey);
       const token = crypto.randomUUID();
-      save(activityKey, token);
+      save(account.activityKey, token);
       if (!turn || turn.finished) {
         turn = null;
         return;
@@ -526,16 +660,80 @@
       chosenEffort = null;
     }
   }, true);
+  function applySettings(next) {
+    preferences = next;
+    if (!preferences.enabled) {
+      turn = null;
+      sampleMessage = '';
+      if (stats.open) renderStats();
+    }
+    schedulePolling();
+  }
+
+  function popupState() {
+    return { ...preferences, status: syncTime.textContent };
+  }
+
+  chrome.runtime.onMessage.addListener((request, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || !request?.action?.startsWith('quota:')) return;
+    syncAccount();
+    if (request.action === 'quota:refresh') {
+      Promise.resolve(refresh()).then(() => respond(popupState()));
+      return true;
+    }
+    if (request.action === 'quota:settings') {
+      const next = {
+        enabled: typeof request.enabled === 'boolean' ? request.enabled : preferences.enabled,
+        minutes: intervals.includes(request.minutes) ? request.minutes : preferences.minutes,
+      };
+      save(settingsKey, next);
+      applySettings(next);
+      if (next.enabled && !validSnapshot(latest)) refresh();
+    }
+    if (request.action === 'quota:reset-position') {
+      save(positionKey, null);
+      restorePosition();
+    }
+    respond(popupState());
+  });
+
   addEventListener('storage', (event) => {
-    if (event.key === historyKey && stats.open) renderStats();
-    if (event.key === activityKey && turn?.started && event.newValue !== JSON.stringify(turn.token)) {
+    if (event.key === account.cacheKey) {
+      const incoming = read(account.cacheKey);
+      if (validSnapshot(incoming) && incoming.timestamp >= (latest?.timestamp || 0)) {
+        latest = incoming;
+        fallback = false;
+        render();
+      }
+    }
+    if (event.key === positionKey) restorePosition();
+    if (event.key === settingsKey) applySettings(settings());
+    if (event.key === account.historyKey && stats.open) renderStats();
+    if (event.key === account.activityKey && turn?.started && event.newValue !== JSON.stringify(turn.token)) {
       turn = null;
       message('检测到另一标签页发送，本轮已跳过。');
     }
   });
-  const observer = new MutationObserver(() => {
+  const colorScheme = matchMedia('(prefers-color-scheme: dark)');
+  const observer = new MutationObserver((records) => {
     if (!host.isConnected && document.body) document.body.append(host);
+    if (records.some(({ target }) => target === document.body || target === document.documentElement)) applyTheme();
+    if (records.every(({ target }) => host.contains(target) || target instanceof HTMLIFrameElement)) return;
+    syncAccount();
     observeTurn();
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'aria-label', 'style'] });
+  addEventListener('popstate', syncAccount);
+  globalThis.navigation?.addEventListener('currententrychange', syncAccount);
+  addEventListener('pageshow', regainVisibility);
+  addEventListener('pagehide', () => refreshing?.controller.abort());
+  document.addEventListener('visibilitychange', regainVisibility);
+  colorScheme.addEventListener('change', applyTheme);
+  setInterval(() => { if (!document.hidden) { syncAccount(); render(); } }, minute);
+
+  document.body.append(host);
+  applyTheme();
+  render();
+  if (preferences.enabled) refresh();
+  schedulePolling();
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'aria-label', 'data-theme'] });
 })();
