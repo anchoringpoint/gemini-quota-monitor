@@ -19,7 +19,8 @@ let state;
 
 async function send(action) {
   if (!Number.isInteger(tabId)) return null;
-  return chrome.tabs.sendMessage(tabId, { action: `quota:${action}` }, { frameId: 0 }).catch(() => null);
+  const response = await chrome.tabs.sendMessage(tabId, { action: `quota:${action}` }, { frameId: 0 }).catch(() => null);
+  return response?.version === chrome.runtime.getManifest().version ? response : null;
 }
 
 function showState(next) {

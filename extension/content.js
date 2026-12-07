@@ -2,12 +2,18 @@
   'use strict';
 
   const usagePath = /^\/(?:u\/([0-9]+)\/)?usage\/?$/;
-  if (self !== top || usagePath.test(location.pathname)) return;
-  const existing = document.getElementById('gemini-quota-monitor');
-  if (existing) {
-    if (!existing.dataset.release) return;
+  function runtimeId() {
+    try { return globalThis.chrome?.runtime?.id; } catch { return undefined; }
+  }
+  const extensionId = runtimeId();
+  if (!extensionId || self !== top || usagePath.test(location.pathname)) return;
+  const version = chrome.runtime.getManifest().version;
+  const existingRoots = document.querySelectorAll('#gemini-quota-monitor, #gemini-usage-pill-root');
+  for (const existing of existingRoots) {
+    if (existing.id === 'gemini-quota-monitor' && !existing.dataset.release) return;
+    if (!existing.dispatchEvent(new CustomEvent('gqm:probe', { cancelable: true, detail: version }))) return;
     existing.dispatchEvent(new Event('gqm:dispose'));
-    if (existing.isConnected) return;
+    existing.remove();
   }
 
   const settingsKey = 'gemini_quota_settings_v1';
@@ -20,6 +26,34 @@
   const badgeKey = 'gqm:badge-enabled';
   const lifecycle = new AbortController();
   const listener = { signal: lifecycle.signal };
+  function alive() {
+    if (lifecycle.signal.aborted) return false;
+    if (runtimeId() === extensionId) return true;
+    dispose();
+    return false;
+  }
+
+  function guarded(callback) {
+    return (...args) => { if (alive()) return callback(...args); };
+  }
+
+  function listen(target, event, callback, options) {
+    target?.addEventListener(event, guarded(callback), { ...listener, ...options });
+  }
+
+  function pause(ms) {
+    return new Promise((resolve) => {
+      const signal = lifecycle.signal;
+      if (signal.aborted) { resolve(); return; }
+      const timer = setTimeout(() => { alive(); finish(); }, ms);
+      function finish() {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      }
+      signal.addEventListener('abort', finish, { once: true });
+    });
+  }
   const intervals = [1, 3, 5, 10];
 
   const editorSelector = 'rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"], input-area-v2 textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label]';
@@ -217,9 +251,11 @@
   }
 
   async function storeQuota(scope, data) {
+    if (!alive()) return;
     try {
       const key = scope.quotaKey;
       const stored = (await chrome.storage.local.get(key))[key];
+      if (!alive()) return;
       const previous = stored?.latest;
       if (validSnapshot(previous) && previous.timestamp >= data.timestamp) return;
       const recent = (stored?.recent || []).filter((item) => validSnapshot(item) && data.timestamp - item.timestamp < 6 * 60 * minute);
@@ -278,7 +314,7 @@
 
       function abort() { finish(null, '同步已取消'); }
 
-      const poll = setInterval(() => {
+      const poll = setInterval(guarded(() => {
         const doc = frame.contentDocument;
         if (!doc?.body || doc.URL === 'about:blank') return;
         const url = new URL(doc.URL);
@@ -294,8 +330,8 @@
         if ((partial.currentPct && partial.weeklyPct && partial.currentReset && partial.weeklyReset) || Date.now() - firstReading >= 750) {
           finish(partial);
         }
-      }, 250);
-      const timeout = setTimeout(() => finish(partial, hasText ? '已加载，用量字段未匹配' : '用量页加载超时或无法访问'), 9000);
+      }), 250);
+      const timeout = setTimeout(guarded(() => finish(partial, hasText ? '已加载，用量字段未匹配' : '用量页加载超时或无法访问')), 9000);
       signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) abort();
       else document.body.append(frame);
@@ -320,7 +356,7 @@
 
   const host = element('div');
   host.id = 'gemini-quota-monitor';
-  host.dataset.release = chrome.runtime.getManifest().version;
+  host.dataset.release = version;
   const pill = element('button', 'gqm-pill');
   pill.type = 'button';
   pill.setAttribute('aria-label', 'Gemini 用量，点击刷新');
@@ -401,6 +437,10 @@
   let fallback = false;
   let pollTimer;
   let turn;
+  function clearTurn() {
+    if (turn?.timer) clearTimeout(turn.timer);
+    turn = null;
+  }
   let diagnostic = { reason: '尚无本次页面的同步记录', structure: '' };
   let published;
   let syncPosition;
@@ -425,7 +465,7 @@
 
   function updateModel() {
     modelFrame = 0;
-    if (lifecycle.signal.aborted) return;
+    if (!alive()) return;
     const { model, effort } = configuration(visible(editorSelector));
     const label = model === '未识别' ? '' : effort === '未识别' || effort === model ? model : `${model} · ${effort}`;
     if (pillModel.textContent !== label) pillModel.textContent = label;
@@ -437,7 +477,7 @@
   function notifyBadge(amount, level) {
     const remaining = amount === null || host.hidden ? null : Math.ceil(100 - amount);
     const key = `${account.account}:${remaining}:${level}`;
-    if (key === lastBadge || !chrome.runtime?.id) return;
+    if (key === lastBadge || !alive()) return;
     lastBadge = key;
     chrome.runtime.sendMessage({ type: 'gqm:badge', account: account.account, remaining, level }).catch(() => { lastBadge = undefined; });
   }
@@ -509,7 +549,7 @@
   }
 
   function render() {
-    if (lifecycle.signal.aborted) return;
+    if (!alive()) return;
     const data = !fallback && validSnapshot(latest) ? latest : null;
     const stamp = data ? `${account.account}:${data.timestamp}` : '';
     if (stamp !== published) {
@@ -556,30 +596,31 @@
   }
 
   function refresh() {
-    if (lifecycle.signal.aborted || refreshing || !host.isConnected || host.hidden) return refreshing?.result;
+    if (!alive() || refreshing || !host.isConnected || host.hidden) return refreshing?.result;
     const scope = account;
     const controller = new AbortController();
     requestStarted = Date.now();
     const started = requestStarted;
     const activity = read(scope.activityKey);
     const load = async () => {
-      if (controller.signal.aborted) return null;
+      if (!alive() || controller.signal.aborted) return null;
       const cached = read(scope.cacheKey);
       if (validSnapshot(cached) && cached.timestamp >= started && read(scope.activityKey) === activity) return cached;
       const { data, diagnostic: trace } = await fetchUsage(scope, controller.signal);
+      if (!alive() || controller.signal.aborted) return null;
       if (scope === account) diagnostic = trace;
       save(scope.cacheKey, data);
       await storeQuota(scope, data);
       return data;
     };
     const result = navigator.locks.request(scope.cacheKey, { signal: controller.signal }, load).then((data) => {
-      if (scope !== account || !data || controller.signal.aborted) return null;
+      if (!alive() || scope !== account || !data || controller.signal.aborted) return null;
       latest = data;
       fallback = false;
       if (activity === read(scope.activityKey)) baseline = { snapshot: data, activity };
       return data;
     }).catch((error) => {
-      if (scope === account && !controller.signal.aborted) {
+      if (alive() && scope === account && !controller.signal.aborted) {
         diagnostic = error.diagnostic || { reason: '同步异常', structure: '' };
         baseline = null;
         fallback = true;
@@ -597,14 +638,14 @@
 
   let drag;
   let moved = false;
-  pill.addEventListener('pointerdown', (event) => {
+  listen(pill, 'pointerdown', (event) => {
     if (!event.isPrimary || event.button !== 0) return;
     const rect = host.getBoundingClientRect();
     drag = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top, left: rect.left, top: rect.top };
     moved = false;
     pill.setPointerCapture(event.pointerId);
   });
-  pill.addEventListener('pointermove', (event) => {
+  listen(pill, 'pointermove', (event) => {
     if (drag?.id !== event.pointerId) return;
     const left = event.clientX - drag.x;
     const top = event.clientY - drag.y;
@@ -620,22 +661,22 @@
       savePosition({ right: innerWidth - rect.right, top: rect.top });
     }
   }
-  pill.addEventListener('pointerup', endDrag);
-  pill.addEventListener('pointercancel', endDrag);
-  pill.addEventListener('click', (event) => {
+  listen(pill, 'pointerup', endDrag);
+  listen(pill, 'pointercancel', endDrag);
+  listen(pill, 'click', (event) => {
     if (!moved || event.detail === 0) {
       if (fallback) window.open(account.usageUrl, '_blank', 'noopener,noreferrer');
       else refresh();
     }
     moved = false;
   });
-  status.addEventListener('click', refresh);
-  stats.addEventListener('toggle', renderStats);
-  host.addEventListener('pointerenter', alignDetail);
-  host.addEventListener('focusin', alignDetail);
-  const resizeObserver = new ResizeObserver(alignDetail);
+  listen(status, 'click', refresh);
+  listen(stats, 'toggle', renderStats);
+  listen(host, 'pointerenter', alignDetail);
+  listen(host, 'focusin', alignDetail);
+  const resizeObserver = new ResizeObserver(guarded(alignDetail));
   resizeObserver.observe(detail);
-  addEventListener('resize', restorePosition, listener);
+  listen(window, 'resize', restorePosition);
 
   function applyTheme() {
     const tokens = [document.documentElement, document.body].flatMap((node) => [node?.dataset.theme, node?.dataset.colorScheme, node?.className]).join(' ');
@@ -666,7 +707,7 @@
     latest = freshest(read(next.cacheKey), quotaRecords.get(next.account)?.latest);
     baseline = null;
     fallback = false;
-    turn = null;
+    clearTurn();
     sampleMessage = '';
     diagnostic = { reason: '账号已切换，等待同步', structure: '' };
     chosenEffort = null;
@@ -680,7 +721,7 @@
   function schedulePolling() {
     clearInterval(pollTimer);
     if (!preferences.enabled) return;
-    pollTimer = setInterval(pollIfDue, preferences.minutes * minute);
+    pollTimer = setInterval(guarded(pollIfDue), preferences.minutes * minute);
   }
 
   function pollIfDue() {
@@ -725,13 +766,13 @@
     };
     turn = candidate;
     message('已检测到发送操作，正在等待 Gemini 确认…');
-    candidate.timer = setTimeout(() => {
+    candidate.timer = setTimeout(guarded(() => {
       if (turn === candidate && !candidate.started) {
-        turn = null;
+        clearTurn();
         message('未确认到对话发送，已请求刷新额度。');
         refresh();
       }
-    }, 12000);
+    }), 12000);
   }
 
   function lastTurnElement(selector) {
@@ -741,8 +782,8 @@
 
   async function finishTurn(candidate) {
     const scope = account;
-    const active = () => turn === candidate && scope === account && candidate.token === read(scope.activityKey);
-    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const active = () => alive() && turn === candidate && scope === account && candidate.token === read(scope.activityKey);
+    await pause(5000);
     for (let attempt = 0; attempt < 3; attempt++) {
       if (!active()) return;
       if (refreshing) await refreshing.result;
@@ -758,12 +799,12 @@
           const samples = Array.isArray(stored) ? stored : [];
           samples.push({ ...candidate.configuration, current, weekly });
           save(scope.historyKey, samples.slice(-500));
-          turn = null;
+          clearTurn();
           message('');
         });
         return;
       }
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 8000));
+      if (attempt < 2) await pause(8000);
     }
     message('这轮遇到重置或读数不全，已跳过。');
   }
@@ -781,7 +822,7 @@
     const generationStarted = generating && !wasGenerating;
     if ((!candidate || candidate.finished) && generationStarted) {
       save(account.activityKey, crypto.randomUUID());
-      turn = null;
+      clearTurn();
       return;
     }
     if (!candidate || candidate.finished) return;
@@ -794,33 +835,33 @@
       candidate.token = token;
       if (candidate.activity !== previousActivity) candidate.before = null;
       message(candidate.before ? '正在采样，等待回复结束…' : '本轮缺少发送前读数，回复后将刷新额度。');
-      candidate.timer = setTimeout(() => {
+      candidate.timer = setTimeout(guarded(() => {
         if (turn !== candidate || candidate.finished) return;
-        turn = null;
+        clearTurn();
         message('未确认回复结束，本轮已跳过。');
         refresh();
-      }, 10 * minute);
+      }), 10 * minute);
     }
     if (!candidate.started || generating || !(wasGenerating || (newReply && visible(completedSelector, newReply)))) return;
     clearTimeout(candidate.timer);
     candidate.finished = true;
     if (!candidate.before) {
-      turn = null;
+      clearTurn();
       refresh();
       return;
     }
     message('回复已结束，正在同步额度…');
-    void finishTurn(candidate).finally(() => { if (turn === candidate) turn = null; });
+    void finishTurn(candidate).finally(() => { if (turn === candidate) clearTurn(); });
   }
 
-  document.addEventListener('focusin', prepare, listener);
-  document.addEventListener('input', prepare, listener);
-  document.addEventListener('keydown', (event) => {
+  listen(document, 'focusin', prepare);
+  listen(document, 'input', prepare);
+  listen(document, 'keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.repeat) return;
     const editor = event.target.closest?.(editorSelector);
     if (editor) startTurn(editor);
-  }, { ...listener, capture: true });
-  document.addEventListener('click', (event) => {
+  }, { capture: true });
+  listen(document, 'click', (event) => {
     const button = event.target.closest?.(sendSelector);
     if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
       startTurn(visible(editorSelector));
@@ -836,11 +877,11 @@
     } else if (modelName(label)) {
       chosenEffort = null;
     }
-  }, { ...listener, capture: true });
+  }, { capture: true });
   function applySettings(next) {
     preferences = next;
     if (!preferences.enabled || !preferences.afterSend) {
-      turn = null;
+      clearTurn();
       sampleMessage = '';
       if (stats.open) renderStats();
     }
@@ -848,7 +889,7 @@
   }
 
   function popupState() {
-    return { ...preferences, account: account.account, status: syncTime.textContent, diagnostic };
+    return { ...preferences, version, account: account.account, status: syncTime.textContent, diagnostic };
   }
 
   function savePosition(value) {
@@ -857,15 +898,16 @@
     void chrome.storage.sync.set({ [syncPositionKey]: value }).catch(() => {});
   }
 
-  chrome.runtime.onMessage.addListener((request, sender, respond) => {
-    if (lifecycle.signal.aborted || sender.id !== chrome.runtime.id || !request?.action?.startsWith('quota:')) return;
+  const onMessage = guarded((request, sender, respond) => {
+    if (sender.id !== extensionId || !request?.action?.startsWith('quota:')) return;
     syncAccount();
     if (request.action === 'quota:refresh') {
-      Promise.resolve(refresh()).then(() => respond(popupState()));
+      Promise.resolve(refresh()).then(guarded(() => respond(popupState())));
       return true;
     }
     if (request.action === 'quota:settings') {
       const next = {
+        ...preferences,
         enabled: typeof request.enabled === 'boolean' ? request.enabled : preferences.enabled,
         afterSend: typeof request.afterSend === 'boolean' ? request.afterSend : preferences.afterSend,
         minutes: intervals.includes(request.minutes) ? request.minutes : preferences.minutes,
@@ -881,8 +923,10 @@
     }
     respond(popupState());
   });
+  const runtimeMessages = chrome.runtime.onMessage;
+  runtimeMessages.addListener(onMessage);
 
-  addEventListener('storage', (event) => {
+  listen(window, 'storage', (event) => {
     if (event.key === account.cacheKey) {
       const incoming = read(account.cacheKey);
       if (validSnapshot(incoming) && incoming.timestamp >= (latest?.timestamp || 0)) {
@@ -895,10 +939,10 @@
     if (event.key === settingsKey) applySettings(settings());
     if (event.key === account.historyKey && stats.open) renderStats();
     if (event.key === account.activityKey && turn?.started && event.newValue !== JSON.stringify(turn.token)) {
-      turn = null;
+      clearTurn();
       message('检测到另一标签页发送，本轮已跳过。');
     }
-  }, listener);
+  });
 
   function freshest(left, right) {
     if (!validSnapshot(right)) return left;
@@ -919,8 +963,7 @@
     return true;
   }
 
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (lifecycle.signal.aborted) return;
+  const onStorage = guarded((changes, area) => {
     if (area === 'sync') {
       if (changes[syncSettingsKey]) applySettings(settings(changes[syncSettingsKey].newValue || {}));
       if (changes[syncPositionKey]) {
@@ -939,11 +982,13 @@
     if (changed) renderAccounts();
     if (changed) render();
   });
+  const storageChanges = chrome.storage.onChanged;
+  storageChanges.addListener(onStorage);
 
   async function loadPreferences() {
     try {
       const values = await chrome.storage.sync.get([syncSettingsKey, syncPositionKey]);
-      if (lifecycle.signal.aborted) return;
+      if (!alive()) return;
       if (values[syncSettingsKey]) applySettings(settings(values[syncSettingsKey]));
       else if (read(settingsKey)) void chrome.storage.sync.set({ [syncSettingsKey]: preferences }).catch(() => {});
       if (Object.hasOwn(values, syncPositionKey)) syncPosition = values[syncPositionKey];
@@ -958,48 +1003,54 @@
   async function loadQuotaRecords() {
     try {
       const stored = await chrome.storage.local.get(null);
+      if (!alive()) return;
       for (const [key, record] of Object.entries(stored)) applyQuotaRecord(key, record);
       renderAccounts();
       render();
     } catch { /* The host cache can render without extension storage. */ }
   }
   const colorScheme = matchMedia('(prefers-color-scheme: dark)');
-  const observer = new MutationObserver((records) => {
+  const observer = new MutationObserver(guarded((records) => {
     if (!host.isConnected && document.body) document.body.append(host);
     if (records.some(({ target }) => target === document.body || target === document.documentElement)) applyTheme();
     if (records.every(({ target }) => host.contains(target) || target instanceof HTMLIFrameElement)) return;
     syncAccount();
     observeTurn();
     if (!modelFrame) modelFrame = requestAnimationFrame(updateModel);
-  });
-  addEventListener('popstate', syncAccount, listener);
-  globalThis.navigation?.addEventListener('currententrychange', syncAccount, listener);
-  addEventListener('pageshow', regainVisibility, listener);
-  addEventListener('pagehide', () => refreshing?.controller.abort(), listener);
-  document.addEventListener('visibilitychange', regainVisibility, listener);
-  colorScheme.addEventListener('change', applyTheme, listener);
-  const clockTimer = setInterval(() => { if (!document.hidden) { syncAccount(); render(); } }, minute);
-  host.addEventListener('gqm:dispose', () => {
+  }));
+  listen(window, 'popstate', syncAccount);
+  listen(globalThis.navigation, 'currententrychange', syncAccount);
+  listen(window, 'pageshow', regainVisibility);
+  listen(window, 'pagehide', () => refreshing?.controller.abort());
+  listen(document, 'visibilitychange', regainVisibility);
+  listen(colorScheme, 'change', applyTheme);
+  const clockTimer = setInterval(guarded(() => { if (!document.hidden) { syncAccount(); render(); } }), minute);
+  const contextTimer = setInterval(alive, 1000);
+  listen(host, 'gqm:probe', (event) => { if (event.detail === version) event.preventDefault(); });
+  host.addEventListener('gqm:dispose', dispose, { ...listener, once: true });
+  function dispose() {
+    if (lifecycle.signal.aborted) return;
     lifecycle.abort();
+    try { runtimeMessages.removeListener(onMessage); } catch { /* The extension context may already be detached. */ }
+    try { storageChanges.removeListener(onStorage); } catch { /* The extension context may already be detached. */ }
     observer.disconnect();
     resizeObserver.disconnect();
     refreshing?.controller.abort();
-    if (turn?.timer) clearTimeout(turn.timer);
-    turn = null;
+    clearTurn();
     clearInterval(clockTimer);
+    clearInterval(contextTimer);
     clearInterval(pollTimer);
     cancelAnimationFrame(modelFrame);
     host.remove();
-  }, { once: true });
+  }
 
   document.body.append(host);
   applyTheme();
   render();
   void loadQuotaRecords();
-  void loadPreferences().then(() => {
-    if (lifecycle.signal.aborted) return;
+  void loadPreferences().then(guarded(() => {
     if (preferences.enabled) refresh();
     schedulePolling();
-  });
+  }));
   observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'aria-label', 'data-theme', 'data-color-scheme', 'style'] });
 })();

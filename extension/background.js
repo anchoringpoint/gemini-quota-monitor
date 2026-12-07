@@ -83,17 +83,19 @@ function attachTab(tabId) {
     const tab = await chrome.tabs.get(tabId);
     if (!tab.url?.startsWith('https://gemini.google.com/') || /^\/(?:u\/\d+\/)?usage\/?$/.test(new URL(tab.url).pathname)) return false;
     const message = { action: 'quota:state' };
-    const target = { tabId };
-    if (await chrome.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => null)) return true;
-    const [check] = await chrome.scripting.executeScript({ target, func: () => {
+    const version = chrome.runtime.getManifest().version;
+    const ready = async (options) => (await chrome.tabs.sendMessage(tabId, message, options).catch(() => null))?.version === version;
+    if (await ready({ frameId: 0 })) return true;
+    const [check] = await chrome.scripting.executeScript({ target: { tabId }, func: () => {
       const host = document.getElementById('gemini-quota-monitor');
       return Boolean(host && !host.dataset.release);
     } });
-    if (check?.result) return false;
+    if (check?.result || !check?.documentId) return false;
+    const target = { tabId, documentIds: [check.documentId] };
     await chrome.scripting.insertCSS({ target, files: ['content.css'] });
     await chrome.scripting.executeScript({ target, files: ['bridge.js'], world: 'MAIN' });
     await chrome.scripting.executeScript({ target, files: ['content.js'] });
-    return Boolean(await chrome.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => null));
+    return ready({ documentId: check.documentId });
   })().catch(() => false).finally(() => attachTasks.delete(tabId));
   attachTasks.set(tabId, task);
   return task;
