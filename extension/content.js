@@ -20,6 +20,8 @@
   const positionKey = 'gemini_quota_pos_v3';
   const minute = 60000;
   const day = 1440 * minute;
+  const turnHistoryLimit = 500;
+  const switchHistoryLimit = 30;
   const quotaPrefix = 'gqm:quota:';
   const syncSettingsKey = 'gqm:settings';
   const syncPositionKey = 'gqm:position';
@@ -692,7 +694,7 @@
   function renderStats() {
     const stored = read(account.historyKey);
     const samples = Array.isArray(stored) ? stored.filter((sample) => typeof sample?.model === 'string' && typeof sample.effort === 'string') : [];
-    const groups = Map.groupBy(samples, ({ model, effort }) => `${model} · ${effort}`);
+    const groups = Map.groupBy(samples.slice(-turnHistoryLimit), ({ model, effort }) => `${model} · ${effort}`);
     const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
     function average(group, field) {
       const values = group.map((sample) => sample[field]).filter(Number.isFinite);
@@ -721,16 +723,20 @@
     }
     tableBody.replaceChildren(...rows);
     table.hidden = !rows.length;
-    const switches = samples.filter((sample) => typeof sample.switchFrom === 'string').slice(-5).reverse();
+    const switches = samples.filter((sample) => sample.switchFrom).slice(-switchHistoryLimit).reverse();
     const increment = (value) => Number.isFinite(value) ? `+${format.format(value)} 个百分点` : '—';
     switchList.replaceChildren(...switches.map((sample) => {
       const item = element('li', '');
       const model = `${sample.switchFrom} → ${sample.model}`;
-      const history = sample.previousTurns ? ` · 已载入 ${sample.previousTurns} 轮` : '';
       const timing = sample.baselineBeforeSwitch ? ' · 基线早于切换' : '';
-      item.append(element('span', '', model + history),
+      item.append(element('span', '', model),
         element('small', '', `5h ${increment(sample.current)} · 周 ${increment(sample.weekly)}${timing}`));
-      if (Number.isFinite(sample.sampledAt)) item.title = dateClock.format(sample.sampledAt);
+      if (Number.isFinite(sample.previousTurns)) {
+        const chars = Number.isFinite(sample.previousChars) ? ` · ${format.format(sample.previousChars)} 字符` : '';
+        item.append(element('small', '', `已载入 ${sample.previousTurns} 轮${chars}`));
+      }
+      const note = '上下文以页面中已加载的历史文本为准，字符数不含空白。';
+      item.title = Number.isFinite(sample.sampledAt) ? `${dateClock.format(sample.sampledAt)} · ${note}` : note;
       return item;
     }));
     switchLog.hidden = !switches.length;
@@ -978,6 +984,25 @@
     return model && model !== '自动' && model !== '未识别';
   }
 
+  function loadedContextSize() {
+    const messages = `${querySelector}, ${replySelector}`;
+    const ignored = 'button, [role="button"], textarea, [contenteditable], [hidden], [aria-hidden="true"], script, style, svg, mat-icon, .response-footer';
+    let previousTurns = 0;
+    let previousChars = 0;
+    for (const message of document.querySelectorAll(messages)) {
+      if (message.parentElement?.closest(messages) || message.closest('#gemini-quota-monitor, [hidden], [aria-hidden="true"]')) continue;
+      if (message.matches(querySelector)) previousTurns++;
+      const text = document.createTreeWalker(message, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return node.matches(ignored) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      });
+      while (text.nextNode()) {
+        for (const character of text.currentNode.data.replace(/\s/g, '')) previousChars++;
+      }
+    }
+    return { previousTurns, previousChars };
+  }
+
   function startTurn(editor) {
     syncAccount();
     if (!preferences.enabled || !preferences.afterSend || host.hidden) return;
@@ -995,7 +1020,7 @@
       path,
       configuration: configurationAtSend,
       switchFrom: switched ? previousModel : '',
-      previousTurns: switched ? document.querySelectorAll(querySelector).length : 0,
+      contextSize: switched ? loadedContextSize() : null,
       baselineBeforeSwitch: Boolean(selection && baseline?.started < selection.at),
       before: !overlapping && baseline?.activity === read(account.activityKey) && Date.now() - baseline?.snapshot.timestamp <= 90_000 ? baseline.snapshot : null,
       activity: read(account.activityKey),
@@ -1036,11 +1061,16 @@
           const stored = read(scope.historyKey);
           const samples = Array.isArray(stored) ? stored : [];
           const change = candidate.switchFrom ? {
-            switchFrom: candidate.switchFrom, previousTurns: candidate.previousTurns,
+            switchFrom: candidate.switchFrom, ...candidate.contextSize,
             sampledAt: after.timestamp, baselineBeforeSwitch: candidate.baselineBeforeSwitch,
           } : {};
           samples.push({ ...candidate.configuration, current, weekly, ...change });
-          save(scope.historyKey, samples.slice(-500));
+          const recent = samples.slice(-turnHistoryLimit);
+          const earlierSwitchesToKeep = switchHistoryLimit - recent.filter((sample) => sample?.switchFrom).length;
+          const earlierSwitches = earlierSwitchesToKeep > 0
+            ? samples.slice(0, -turnHistoryLimit).filter((sample) => sample?.switchFrom).slice(-earlierSwitchesToKeep)
+            : [];
+          save(scope.historyKey, [...earlierSwitches, ...recent]);
           clearTurn();
           message('');
         });

@@ -133,7 +133,7 @@
 #gemini-quota-monitor th:first-child { text-align: left; }
 #gemini-quota-monitor .gqm-estimate { display: block; font-size: 10px; color: var(--gqm-muted); white-space: nowrap; }
 #gemini-quota-monitor .gqm-switch-log { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--gqm-border); }
-#gemini-quota-monitor .gqm-switch-log ol { list-style: none; max-height: 95px; overflow: auto; margin: 3px 0 0; padding: 0; }
+#gemini-quota-monitor .gqm-switch-log ol { list-style: none; max-height: 160px; overflow: auto; margin: 3px 0 0; padding: 0; }
 #gemini-quota-monitor .gqm-switch-log li + li { margin-top: 5px; }
 #gemini-quota-monitor .gqm-switch-log small { display: block; color: var(--gqm-muted); font-variant-numeric: tabular-nums; }
 #gemini-quota-monitor .gqm-accounts { display: flex; gap: 5px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--gqm-border); overflow-x: auto; }
