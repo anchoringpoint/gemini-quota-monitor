@@ -1,75 +1,120 @@
-# Gemini 用量限额悬浮监控
+<h1 align="center">⚡ Gemini Quota Monitor</h1>
 
-零运行时依赖 · 纯原生 JS · 在聊天页查看 5 小时额度、每周额度和重置时间 · 支持按模型估算剩余对话轮数
+<p align="center">在 Gemini 对话页右上角查看 5 小时和每周额度、重置倒计时及每轮模型消耗。</p>
+<p align="center">A floating Gemini usage monitor for Chrome and Edge, with 5-hour and weekly quotas, reset countdowns, and per-turn model usage.</p>
 
-![浅色主题下的 Gemini 用量胶囊、两种额度进度条和下次重置时间](docs/screenshots/hero-light.png)
+<p align="center">
+  <a href="https://github.com/anchoringpoint/gemini-quota-monitor/releases/tag/v1.4.0"><img alt="Release v1.4.0" src="https://img.shields.io/badge/Release-v1.4.0-2f855a"></a>
+  <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-3367d6">
+  <img alt="Zero runtime dependencies" src="https://img.shields.io/badge/Zero_Dependencies-runtime-4b5563">
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-blue"></a>
+</p>
 
-![深色主题下的 Gemini 用量胶囊](docs/screenshots/hero-dark.png)
+## 安装 · Edge / Chrome
 
-[1280×800 商店截图](docs/screenshots/store-1280x800.png)
+### 1. 下载发行 ZIP，解压到固定目录
 
-## 你可以做什么
+1. 打开 [v1.4.0 Releases](https://github.com/anchoringpoint/gemini-quota-monitor/releases/tag/v1.4.0)，在 **Assets** 下下载 [gemini-quota-monitor-v1.4.0.zip](https://github.com/anchoringpoint/gemini-quota-monitor/releases/download/v1.4.0/gemini-quota-monitor-v1.4.0.zip)。请跳过旁边的 **Source code (zip)** 和 **Source code (tar.gz)**。
+2. 在 Windows 资源管理器中右键 ZIP，点 **全部解压缩**。解压到打算长期保留的目录，例如 `C:\Extensions\gemini-quota-monitor`。如果没有 C 盘写入权限，可以在「文档」里固定一个扩展目录。
+3. 打开解压后的文件夹，确认这一层能直接看到 **`manifest.json`**。若解压工具多包了一层文件夹，就再进一层，找到 `manifest.json` 所在的位置。
 
-- 用 `5h 34% · 23:37｜周 58% · 1天` 查看两种额度和当前选中的模型。悬停胶囊可看进度条、精确重置时间和每周额度的日均可用量。剩余不足 20% 或近期速度可能提前耗尽时显示琥珀色，不足 10% 时显示珊瑚红。
-- 展开「每轮用量」查看各模型和思考强度的平均消耗、样本数以及估算的剩余轮数。估算采用可观测额度中更紧的一项。0 代表未观察到上涨。跨重置窗口或相互重叠的轮次可能跳过。
-- Popup 提供近 7 天的每周额度变化图、刷新设置、角标开关、可选系统通知和胶囊位置重置。图表把额度变化计入观测到变化的日期，缺测天显示为无记录。
-- 同账号标签页会同步读数。识别到两个以上账号时，胶囊详情显示账号切换入口。浏览器挂起标签页时，定时同步可能延后。
+![安装图解：下载 Assets 下的发行 ZIP，解压到固定目录，选择包含 manifest.json 的文件夹](docs/screenshots/install-guide.png)
 
-## 读取用量的方式
+### 2. 在浏览器里加载解压后的文件夹
 
-| 方式 | 依赖 | 刷新方式 |
+**Microsoft Edge**
+
+1. 开新标签页，在地址栏输入 `edge://extensions` 并按 Enter。
+2. 打开页面上的 **开发人员模式 / Developer mode**，再点 **加载解压缩的扩展 / Load unpacked**。
+3. 在弹出的窗口里打开 `C:\Extensions\gemini-quota-monitor`（或你实际解压的目录），点 **选择文件夹**。选择的是直接包含 `manifest.json` 的那一层。
+4. 在扩展列表确认 **Gemini 用量限额悬浮监控** 已启用。
+
+**Google Chrome**
+
+1. 开新标签页，在地址栏输入 `chrome://extensions` 并按 Enter。
+2. 打开右上角的 **开发者模式 / Developer mode**，再点 **加载已解压的扩展程序 / Load unpacked**。
+3. 在弹出的窗口里打开 `C:\Extensions\gemini-quota-monitor`（或你实际解压的目录），点 **选择文件夹**。同样选直接包含 `manifest.json` 的那一层。
+4. 在扩展列表确认 **Gemini 用量限额悬浮监控** 已启用。
+
+### 3. 固定图标，刷新 Gemini
+
+1. 点击浏览器右上角的拼图图标 **扩展程序**。Chrome 点击扩展旁的图钉，Edge 点击扩展旁的显示图标或菜单中的 **在工具栏中显示**。
+2. 打开已登录的 [Gemini 聊天页](https://gemini.google.com/app)。如果已打开该页面，按 `Ctrl+R` 刷新一次。
+3. 在聊天页查看用量胶囊。点击工具栏图标可打开设置，查看角标开关，或重置胶囊位置。
+
+### 常见问题
+
+| 现象 | 如何排查 |
+| --- | --- |
+| 清单文件缺失 / Manifest file is missing | 确认已解压发行 ZIP，选择 `manifest.json` 直接所在的目录。若误下载了源码包，可重新下载发行 ZIP。源码包需要选择其内的 `extension/` 文件夹。 |
+| 重启浏览器后扩展停用 | 打开对应的扩展管理页，检查开发者模式和扩展开关，再确认原解压目录还在原位。若文件已移动，加载新位置内含 `manifest.json` 的文件夹。单位管理的设备可能有管理员策略限制，可查看浏览器提示。 |
+| 胶囊显示「查看额度 ↗」 | 点击胶囊打开当前账号的官方用量页。先确认 Gemini 已登录且官方页面能显示额度，再回聊天页用 Popup 点 **立即刷新**。若持续出现，可在 Popup 底部复制脱敏诊断信息并随 Issue 提交。 |
+
+## 界面预览 · Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/hero-light.png" width="49%" alt="Light mode preview with Gemini quota and reset countdown">
+  <img src="docs/screenshots/hero-dark.png" width="49%" alt="Dark mode preview with Gemini quota and reset countdown">
+</p>
+
+<p align="center"><img src="docs/screenshots/store-1280x800.png" width="88%" alt="1280 × 800 extension overview"></p>
+
+## 五个核心功能
+
+1. **对话页常驻额度。** 一眼看到 5 小时与本周使用比例、距重置的时间和当前模型。悬停查看精确重置时间、周额度日均预算和预警。
+2. **原页静默更新。** 用量在同源隐藏框架中读取；支持按账号保存快照、在同账号标签页间同步，以及在多个已识别账号间切换。
+3. **按模型估算还能发几轮。** 以「模型 × 思考强度」汇总单轮消耗和样本数。结果基于 Gemini 显示的取整读数，跨重置或重叠的回合可能跳过。
+4. **Popup 集中控制。** 查看近 7 天观测记录、立即刷新、设置刷新间隔、控制角标和可选通知。浏览器同步开启时，偏好可跨设备使用。
+5. **1.4.0 新增新对话默认档位。** 可选 Hydrogen、Carbon、Neon 或从页面识别的其他模型，并选低、中、高思考强度。默认留空；配置后只在首次加载或发起新对话时应用，之后可手动切档。
+
+| 方案 | 安装 | 同步体验 |
 | --- | --- | --- |
-| 用户脚本 | 脚本管理器 | 依赖脚本的注入和页面访问方式，可能受站点 CSP 约束 |
-| 后台标签页方案 | 浏览器扩展 | 定时打开或刷新一个浏览器标签页 |
-| 本扩展 | Chrome 或 Edge | 在 Gemini 页内读取同源隐藏框架，读完或超时即移除 |
+| 油猴脚本 | 先安装脚本管理器，再安装脚本 | 注入方式可能受站点 CSP 约束 |
+| 后台开标签页方案 | 浏览器扩展 | 定时打开或刷新后台标签页 |
+| Gemini Quota Monitor | 原生 Chrome / Edge MV3 扩展 | 在 Gemini 页内读取同源隐藏框架，读完或超时即移除 |
 
-读不到数字时，胶囊会显示「查看额度 ↗」。点击它可打开当前账号的官方用量页，也可以用详情卡上的按钮重试。
+## 权限与隐私 · Privacy
 
-## 安装
+| 权限或存储 | 用途 |
+| --- | --- |
+| `https://gemini.google.com/*` | 在 Gemini 页面显示胶囊，读取当前账号可见的官方用量页 |
+| `declarativeNetRequestWithHostAccess` | 匹配由 Gemini 发起的 `/usage` 或 `/u/<编号>/usage` 子框架请求，移除该响应的 `X-Frame-Options` 和 `Content-Security-Policy` 嵌入限制头 |
+| `alarms` | 开发者模式下定时检查扩展目录里的本地更新标记 |
+| `scripting` | 扩展更新后为已打开的 Gemini 标签页重新注入胶囊和 Popup 所需脚本 |
+| `storage` | 本机按账号保存额度和观测记录，浏览器仅同步设置、胶囊位置和默认模型选择等偏好 |
+| `notifications`（可选） | 用户开启后发送本机额度预警 |
+| 同源 `localStorage` | 保留兼容旧版的本地缓存和采样记录，协同同源标签页同步 |
 
-**扩展商店**在 Chrome Web Store 和 Microsoft Edge Add-ons 上架后，这里会提供官方安装链接。
+扩展只请求 Gemini 官方页面，不调用第三方服务，不上传聊天、额度、采样或遥测，不保存聊天正文、账号凭据或邮箱。跨设备偏好由浏览器自己的同步功能处理。
 
-**手动安装**从 [GitHub Releases](https://github.com/anchoringpoint/gemini-quota-monitor/releases) 下载 ZIP 后解压。直接从源码安装时，可以选择仓库里的 `extension/` 文件夹。
+<details>
+<summary>原地热更新 · In-place updates</summary>
 
-1. 打开 `chrome://extensions` 或 `edge://extensions`，开启开发者模式。
-2. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
-3. 打开或刷新已登录的 Gemini 聊天页。
-
-### 原地更新
-
-用发行 ZIP 更新原来的加载目录，沿用原扩展 ID。下面的脚本需要 Python 3.9+。
+用发行 ZIP 更新原加载目录可保留扩展 ID。脚本需要 Python 3.9+。
 
 ```bash
-python scripts/install-update.py --zip gemini-quota-monitor-v1.3.0.zip --target /path/to/loaded-extension
+python scripts/install-update.py --zip gemini-quota-monitor-v1.4.0.zip --target "C:\Extensions\gemini-quota-monitor"
 ```
 
-脚本先校验并写入扩展文件，最后写入 `local-update.json`。开发者模式下扩展约每分钟读取一次标记，确认磁盘版本更高且匹配后重载。首次从 1.1.0 升级需在扩展管理页重载。首次从 1.2.x 升级时，带旧胶囊的 Gemini 标签页需要刷新一次。此后的版本会尝试直接重新连接已打开的 Gemini 页，保留页面输入和对话。浏览器关闭、扩展停用或版本号相同时，自动重载不会触发。
+安装器最后写入 `local-update.json`。浏览器运行且扩展启用时，支持热更新的版本约每分钟检查一次。首次从 1.1.0 升级时需要手动重载扩展，从 1.2.x 首次接管旧胶囊时需要刷新对应的 Gemini 标签页。之后的受支持版本会尝试直接接回已打开的页面。
 
-## 权限与隐私
+</details>
 
-| 权限或本地数据 | 用途 |
-| --- | --- |
-| `https://gemini.google.com/*` | 在 Gemini 聊天页显示用量，读取当前账户可访问的官方用量页 |
-| `declarativeNetRequestWithHostAccess` | 仅匹配由 Gemini 发起的 `/usage` 或 `/u/<编号>/usage` 子框架请求，移除命中响应的 `X-Frame-Options` 和 `Content-Security-Policy` 两个头 |
-| `alarms` | 对以开发者模式加载的扩展定时检查本地更新标记，检查过程只读取扩展目录 |
-| `scripting` | 扩展更新后在已打开的 Gemini 标签页接回胶囊和 Popup，无需重载对话页 |
-| `storage` | `chrome.storage.local` 保存各账号的用量和每日变化。`chrome.storage.sync` 只同步位置、轮询和开关，需浏览器账号开启同步 |
-| `notifications`（可选） | 开启预警通知时才申请，用于发送本机的额度预警 |
-| 同源 `localStorage` | 保留兼容旧版的本地缓存、采样记录与同标签页来源同步 |
+<details>
+<summary>本地事件总线 API 与诊断 · Local API</summary>
 
-扩展读取页面显示的用量和当前模式标签。采样观察发送和生成状态，不保存聊天内容、账号凭据或邮箱。扩展不向自己的服务器或第三方服务器上传用量、样本或遥测。浏览器只漫游已列出的配置。
+Gemini 页面内可监听 `gemini-usage-updated` 或读取 `window.__GEMINI_USAGE_DATA__`。公开快照包含 `currentUsed`、`weeklyUsed`、`currentResetAt`、`weeklyResetAt`、`timestamp`，百分比为数值，时间为 Unix 毫秒，未知值为 `null`。
 
-## 本地接口与诊断
+其他已安装扩展可发送 `chrome.runtime.sendMessage(extensionId, { type: 'gemini-usage:get', account: '0' })`。省略 `account` 获取最近缓存的快照。此接口仅供读取额度。
 
-同一个 Gemini 页面内的脚本可监听 `gemini-usage-updated`，或读取 `window.__GEMINI_USAGE_DATA__`。公开快照包含 `currentUsed`、`weeklyUsed`、`currentResetAt`、`weeklyResetAt` 和 `timestamp`，百分比为数值，时间为 Unix 毫秒。字段未知时为 `null`。页面脚本的事件不能写入扩展自己的缓存。
+Popup 底部的「复制诊断信息」把版本、同步结果与遮盖链接、邮箱、数字后的额度页面结构写入本机剪贴板。
 
-其他已安装扩展可用 `chrome.runtime.sendMessage(extensionId, { type: 'gemini-usage:get', account: '0' })` 读取同一格式。省略 `account` 时返回最近缓存的用量。普通网页不具有此扩展间消息入口。
+</details>
 
-Popup 底部的「复制诊断信息」仅写入剪贴板。它包含扩展版本、同步结果和少量与额度有关的文本行，链接、邮箱和数字会被遮盖。公开粘贴前可先检查剪贴板内容。
+<details>
+<summary>开发、出图与发布 · Development</summary>
 
-## 开发和发布
-
-`extension/` 可以直接加载，扩展本身无需构建。宣传图使用独立的 Playwright 开发依赖，模拟用量数据由脚本在本地提供。
+`extension/` 可直接加载。下面的 Playwright 开发依赖只用于生成预览图。
 
 ```bash
 npm install --no-save --package-lock=false playwright
@@ -77,13 +122,10 @@ npx playwright install chromium
 node scripts/capture-screenshots.mjs
 ```
 
-脚本在 `docs/screenshots/` 生成浅色和深色预览、适用于两商店的 1280×800 截图，以及 [Chrome 440×280 小宣传图](docs/screenshots/chrome-promo-440x280.png)。Chrome 商店所需的 128×128 图标位于 `extension/icons/128.png`。 [Chrome 素材规范](https://developer.chrome.com/docs/webstore/images) · [Edge 提交说明](https://learn.microsoft.com/microsoft-edge/extensions/publish/publish-extension)
+脚本生成浅色、深色和 1280×800 总览图，以及 [440×280 商店素材](docs/screenshots/chrome-promo-440x280.png)。推送与 `extension/manifest.json` 一致的 `v` 标签后，GitHub Actions 会校验版本并从 `extension/` 打包发行 ZIP，排除本地更新标记和系统元数据。手动运行工作流可单独验证包。
 
-发布时，更新 `extension/manifest.json` 的版本并提交，然后推送同版本的 `v` 标签。
+</details>
 
-```bash
-git tag v1.3.0
-git push origin v1.3.0
-```
+## 许可证
 
-GitHub Actions 会检查标签版本、JavaScript 和规则 JSON，只打包 `extension/` 下的发布文件，排除 `local-update.json` 和 `.DS_Store`，并将 ZIP 附在对应 Release。Actions 页面也可手动运行同一工作流，只生成供检查的 ZIP 工件。
+[MIT](LICENSE) · Copyright © 2026 anchoringpoint
