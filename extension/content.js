@@ -518,7 +518,8 @@
     }
     const current = data && resetTime(data.currentReset, data.timestamp, true);
     const weekly = data && resetTime(data.weeklyReset, data.timestamp);
-    const currentLabel = current ? clock.format(current) : '';
+    const hoursLeft = current ? (current - Date.now()) / (60 * minute) : null;
+    const currentLabel = hoursLeft === null ? '' : hoursLeft <= 0 ? '待同步' : hoursLeft < 0.05 ? '剩余 <0.1h' : `剩余 ${Number(hoursLeft.toFixed(1))}h`;
     const weeklyLabel = shortCountdown(weekly);
     if (data) {
       const currentPct = percentage(data.currentPct) === null ? '—' : data.currentPct;

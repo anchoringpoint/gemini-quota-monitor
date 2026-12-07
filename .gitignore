@@ -1,3 +1,4 @@
 _metadata/
 node_modules/
 *.zip
+/media-gen/
