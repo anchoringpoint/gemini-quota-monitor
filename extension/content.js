@@ -702,7 +702,10 @@
       const values = group.map((sample) => sample[field]).filter(Number.isFinite);
       return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
     }
-    const quota = (label, value) => element('span', 'gqm-average', `${label} ${value === null ? '—' : `${format.format(value)}%`}`);
+    const quota = (label, value) => {
+      const text = value === null ? '—' : label === '周' && value === 0 ? '未跳变' : `${format.format(value)}%`;
+      return element('span', 'gqm-average', `${label} ${text}`);
+    };
     const rows = [];
     for (const [label, group] of [...groups].sort(([left], [right]) => left.localeCompare(right, 'zh'))) {
       const row = document.createElement('tr');
@@ -718,7 +721,7 @@
       });
       const cost = element('td', '');
       cost.append(quota('5h', current), quota('周', weekly));
-      cost.title = '每轮平均额度增量，单位为百分点';
+      cost.title = '每轮平均观测增量，单位为百分点。周额度未跳变表示页面显示值未变化。';
       if (estimates.length) cost.append(element('small', 'gqm-estimate', `约剩 ${Math.min(...estimates)} 轮`));
       row.append(cost);
       row.append(element('td', '', String(group.length)));
@@ -734,7 +737,7 @@
       const model = `${mode(sample.switchFrom)} → ${mode(sample.model)}`;
       const timing = sample.baselineBeforeSwitch ? ' · 基线早于切换' : '';
       item.append(element('span', '', model),
-        element('small', '', `5h ${increment(sample.current)} · 周 ${increment(sample.weekly)}${timing}`));
+        element('small', '', `5h ${increment(sample.current)} · 周 ${sample.weekly === 0 ? '未跳变' : increment(sample.weekly)}${timing}`));
       if (Number.isFinite(sample.previousTurns)) {
         const chars = Number.isFinite(sample.previousChars) ? ` · ${format.format(sample.previousChars)} 字符` : '';
         item.append(element('small', '', `已载入 ${sample.previousTurns} 轮${chars}`));

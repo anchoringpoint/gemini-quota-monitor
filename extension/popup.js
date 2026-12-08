@@ -12,6 +12,7 @@ const copyInfo = document.getElementById('copy-info');
 const diagnosticText = document.getElementById('diagnostic-text');
 const chart = document.getElementById('chart');
 const chartAccount = document.getElementById('chart-account');
+const weeklyToday = document.getElementById('weekly-today');
 const messageHistory = document.getElementById('message-history');
 const messageLimit = document.getElementById('message-limit');
 const messageOrder = document.getElementById('message-order');
@@ -62,6 +63,10 @@ async function drawChart() {
     date.setDate(date.getDate() - (6 - index));
     return { label: `${date.getMonth() + 1}/${date.getDate()}`, value: days[+date] };
   });
+  const today = points.at(-1).value;
+  weeklyToday.textContent = !Number.isFinite(today) ? '今日暂无可比较的周额度读数'
+    : today === 0 ? '今日周额度暂未跳变'
+    : `今日观测累计 +${today} 个百分点`;
   const max = Math.max(1, ...points.map(({ value }) => Number.isFinite(value) ? value : 0));
   const summary = points.map(({ label, value }) => `${label} ${Number.isFinite(value) ? `${value} 个百分点` : '无记录'}`).join('，');
   const svg = svgNode('svg', { id: 'usage-chart', viewBox: '0 0 252 77', role: 'img', 'aria-label': summary });
@@ -88,12 +93,14 @@ async function drawRecentMessages() {
   const key = `gqm:message-log:${account}`;
   const records = (await chrome.storage.local.get(key))[key] || [];
   if (state?.account !== account || !messageHistory.open) return;
-  messageStatus.textContent = records.length ? '按所选最近消息排序。账户读数可能取整或延迟，pp 为百分点。'
-    : '暂无记录。发送消息后会自动记录。';
   const increment = (value, bound) => bound === 'full' ? '已满'
     : Number.isFinite(value) ? `${bound === 'lower' ? '≥ ' : ''}+${value} pp` : '—';
   const order = messageOrder.value;
   const recent = records.slice(-Number(messageLimit.value)).reverse();
+  messageStatus.textContent = !recent.length ? '暂无记录。发送消息后会自动记录。'
+    : order === 'weekly' && !recent.some(({ weekly }) => weekly > 0)
+      ? '所选消息未观测到周额度上升。可查看上方的按日累计。'
+      : '按所选最近消息排序。账户读数可能取整或延迟，pp 为百分点。';
   if (order !== 'latest') {
     const score = (record) => Number.isFinite(record[order]) ? record[order] : -1;
     recent.sort((a, b) => score(b) - score(a));
@@ -106,7 +113,8 @@ async function drawRecentMessages() {
     summary.textContent = record.summary || '无可读文本';
     const usage = document.createElement('div');
     usage.className = 'muted';
-    usage.textContent = `5h ${increment(record.current, record.currentBound)} · 周 ${increment(record.weekly, record.weeklyBound)}`;
+    const weekly = record.weekly === 0 && !record.weeklyBound ? '未跳变' : increment(record.weekly, record.weeklyBound);
+    usage.textContent = `5h ${increment(record.current, record.currentBound)} · 周 ${weekly}`;
     usage.title = 'pp 为百分点。≥ 表示额度触顶后的可见增量下限。— 表示无有效读数。';
     const detail = document.createElement('div');
     detail.className = 'muted';

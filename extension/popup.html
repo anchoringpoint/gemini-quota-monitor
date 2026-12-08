@@ -41,10 +41,11 @@
     <section class="line" aria-label="同步">
       <span id="sync" role="status">读取中…</span><button id="refresh" type="button" disabled>立即刷新</button>
     </section>
-    <section aria-label="近 7 天消耗">
-      <div class="line"><strong>近 7 天消耗</strong><span class="muted" id="chart-account"></span></div>
+    <section aria-label="周额度累计">
+      <div class="line"><strong>周额度累计</strong><span class="muted" id="chart-account"></span></div>
+      <div class="muted" id="weekly-today"></div>
       <div id="chart"></div>
-      <div class="muted">每周额度变化 · 单位为百分点</div>
+      <div class="muted">近 7 天按日统计 · 单位为百分点</div>
     </section>
     <section aria-label="最近消息">
       <details id="message-history">
