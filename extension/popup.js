@@ -14,10 +14,13 @@ const chart = document.getElementById('chart');
 const chartAccount = document.getElementById('chart-account');
 const messageHistory = document.getElementById('message-history');
 const messageLimit = document.getElementById('message-limit');
+const messageOrder = document.getElementById('message-order');
 const messageStatus = document.getElementById('message-status');
 const messageItems = document.getElementById('message-items');
 const messageLimitKey = 'gqm:message-limit';
+const messageOrderKey = 'gqm:message-order';
 const messageTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const messageCount = new Intl.NumberFormat('zh-CN');
 const settingsKey = 'gqm:settings';
 const badgeKey = 'gqm:badge-enabled';
 const modelLockKey = 'gqm:model-lock';
@@ -85,10 +88,17 @@ async function drawRecentMessages() {
   const key = `gqm:message-log:${account}`;
   const records = (await chrome.storage.local.get(key))[key] || [];
   if (state?.account !== account || !messageHistory.open) return;
-  messageStatus.textContent = records.length ? '摘要为消息开头 · 仅保存在本机'
+  messageStatus.textContent = records.length ? '按所选最近消息排序。账户读数可能取整或延迟，pp 为百分点。'
     : '暂无记录。发送消息后会自动记录。';
-  const increment = (value) => Number.isFinite(value) ? `+${value} pp` : '—';
-  messageItems.replaceChildren(...records.slice(-Number(messageLimit.value)).reverse().map((record) => {
+  const increment = (value, bound) => bound === 'full' ? '已满'
+    : Number.isFinite(value) ? `${bound === 'lower' ? '≥ ' : ''}+${value} pp` : '—';
+  const order = messageOrder.value;
+  const recent = records.slice(-Number(messageLimit.value)).reverse();
+  if (order !== 'latest') {
+    const score = (record) => Number.isFinite(record[order]) ? record[order] : -1;
+    recent.sort((a, b) => score(b) - score(a));
+  }
+  messageItems.replaceChildren(...recent.map((record) => {
     const item = document.createElement('li');
     const title = document.createElement('strong');
     title.textContent = record.title || '未命名会话';
@@ -96,13 +106,30 @@ async function drawRecentMessages() {
     summary.textContent = record.summary || '无可读文本';
     const usage = document.createElement('div');
     usage.className = 'muted';
-    usage.textContent = `5h ${increment(record.current)} · 周 ${increment(record.weekly)}`;
-    usage.title = 'pp 表示百分点。— 表示尚未取得有效读数。';
+    usage.textContent = `5h ${increment(record.current, record.currentBound)} · 周 ${increment(record.weekly, record.weeklyBound)}`;
+    usage.title = 'pp 为百分点。≥ 表示额度触顶后的可见增量下限。— 表示无有效读数。';
     const detail = document.createElement('div');
     detail.className = 'muted';
     const time = Number.isFinite(record.sentAt) ? ` · ${messageTime.format(record.sentAt)}` : '';
     detail.textContent = `${record.model} · ${record.effort}${time}`;
     item.append(title, summary, usage, detail);
+    const observations = [];
+    if (record.switchFrom) observations.push(`切换首轮：${record.switchFrom} → ${record.model}${record.baselineBeforeSwitch ? '（基线早于切换）' : ''}`);
+    if (Number.isFinite(record.previousChars)) {
+      observations.push(`已载入 ${messageCount.format(record.previousTurns)} 轮 / ${messageCount.format(record.previousChars)} 字`);
+    }
+    if (Number.isFinite(record.promptChars)) observations.push(`本轮输入 ${messageCount.format(record.promptChars)} 字`);
+    const status = {
+      'no-baseline': '缺少发送前读数', overlap: '采样重叠，无法判断本轮增量',
+      'no-reading': '跨重置或缺少读数', 'no-reply': '未确认回复结束',
+    }[record.status];
+    if (status) observations.push(status);
+    if (observations.length) {
+      const behavior = document.createElement('div');
+      behavior.className = 'muted';
+      behavior.textContent = observations.join(' · ');
+      item.append(behavior);
+    }
     return item;
   }));
 }
@@ -110,6 +137,10 @@ async function drawRecentMessages() {
 messageHistory.addEventListener('toggle', () => { void drawRecentMessages(); });
 messageLimit.addEventListener('change', () => {
   void chrome.storage.local.set({ [messageLimitKey]: messageLimit.value });
+  void drawRecentMessages();
+});
+messageOrder.addEventListener('change', () => {
+  void chrome.storage.local.set({ [messageOrderKey]: messageOrder.value });
   void drawRecentMessages();
 });
 
@@ -138,8 +169,11 @@ async function initialize() {
   let next = await send('state');
   if (!next && await chrome.runtime.sendMessage({ type: 'gqm:attach', tabId }).catch(() => false)) next = await send('state');
   showState(next);
-  const limit = (await chrome.storage.local.get(messageLimitKey))[messageLimitKey];
+  const values = await chrome.storage.local.get([messageLimitKey, messageOrderKey]);
+  const limit = values[messageLimitKey];
   if (['10', '20', '30', '50'].includes(limit)) messageLimit.value = limit;
+  const order = values[messageOrderKey];
+  if (['current', 'weekly', 'latest'].includes(order)) messageOrder.value = order;
   void drawRecentMessages();
   await Promise.all([drawChart(), showSettings(), showModelDefaults()]);
 }

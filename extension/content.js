@@ -1005,7 +1005,7 @@
         return node.matches(ignored) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
       });
       while (text.nextNode()) {
-        for (const character of text.currentNode.data.replace(/\s/g, '')) previousChars++;
+        previousChars += countTextCharacters(text.currentNode.data);
       }
     }
     return { previousTurns, previousChars };
@@ -1014,6 +1014,12 @@
   function excerpt(value, limit) {
     const characters = [...(value || '').replace(/\s+/g, ' ').trim().slice(0, limit * 2)];
     return characters.length <= limit ? characters.join('') : characters.slice(0, limit - 1).join('') + '…';
+  }
+
+  function countTextCharacters(text) {
+    let size = 0;
+    for (const character of (text || '').replace(/\s/g, '')) size++;
+    return size;
   }
 
   function chatTitle() {
@@ -1040,6 +1046,9 @@
         records.push({
           id: candidate.token, sentAt: candidate.sentAt, title: candidate.title, summary: candidate.summary,
           ...candidate.configuration, current: null, weekly: null,
+          ...candidate.contextSize, promptChars: candidate.promptChars,
+          switchFrom: candidate.switchFrom, baselineBeforeSwitch: candidate.baselineBeforeSwitch,
+          status: candidate.before ? 'pending' : 'no-baseline',
         });
       }
       await chrome.storage.local.set({ [key]: records.slice(-messageHistoryLimit) });
@@ -1051,6 +1060,7 @@
     if (!preferences.enabled || !preferences.afterSend || host.hidden) return;
     if (observedGeneration || turn?.started && !turn.finished) return;
     const overlapping = Boolean(turn?.finished);
+    if (overlapping) void recordRecentMessage(account, turn, { status: 'overlap' });
     if (turn?.timer) clearTimeout(turn.timer);
     const configurationAtSend = configuration(editor);
     const path = location.pathname;
@@ -1059,13 +1069,15 @@
       : selection?.from;
     const switched = trackableModel(previousModel) && trackableModel(configurationAtSend.model) &&
       modelKey(previousModel) !== modelKey(configurationAtSend.model);
+    const prompt = editor?.value || editor?.innerText;
     const candidate = {
       path,
       configuration: configurationAtSend,
-      summary: excerpt(editor?.value || editor?.innerText, 80),
+      summary: excerpt(prompt, 80),
+      promptChars: countTextCharacters(prompt),
       title: chatTitle(),
       switchFrom: switched ? previousModel : '',
-      contextSize: switched ? loadedContextSize() : null,
+      contextSize: loadedContextSize(),
       baselineBeforeSwitch: Boolean(selection && baseline?.started < selection.at),
       before: !overlapping && baseline?.activity === read(account.activityKey) && Date.now() - baseline?.snapshot.timestamp <= 90_000 ? baseline.snapshot : null,
       activity: read(account.activityKey),
@@ -1117,7 +1129,18 @@
             : [];
           save(scope.historyKey, [...earlierSwitches, ...recent]);
           const title = location.pathname === candidate.path && chatTitle();
-          void recordRecentMessage(scope, candidate, { current, weekly, ...(title && { title }) });
+          const measurement = (field, value) => {
+            const beforePct = percentage(candidate.before[`${field}Pct`]);
+            const capped = percentage(after[`${field}Pct`]) === 100;
+            return {
+              [field]: beforePct === 100 ? null : value,
+              [`${field}Bound`]: beforePct === 100 ? 'full' : capped && value > 0 ? 'lower' : '',
+            };
+          };
+          void recordRecentMessage(scope, candidate, {
+            ...measurement('current', current), ...measurement('weekly', weekly),
+            status: 'measured', ...(title && { title }),
+          });
           clearTurn();
           message('');
         });
@@ -1125,6 +1148,7 @@
       }
       if (attempt < 2) await pause(8000);
     }
+    void recordRecentMessage(scope, candidate, { status: 'no-reading' });
     message('这轮遇到重置或读数不全，已跳过。');
   }
 
@@ -1154,17 +1178,24 @@
       candidate.started = true;
       candidate.token = token;
       candidate.sentAt = Date.now();
-      if (newQuery) candidate.summary ||= excerpt(query.innerText, 80);
+      if (newQuery && !candidate.summary) {
+        const prompt = query.innerText;
+        candidate.summary = excerpt(prompt, 80);
+        candidate.promptChars = countTextCharacters(prompt);
+      }
       candidate.title ||= chatTitle();
+      const overlapping = candidate.activity !== previousActivity;
+      if (overlapping) candidate.before = null;
       void recordRecentMessage(account, candidate);
+      if (overlapping) void recordRecentMessage(account, candidate, { status: 'overlap' });
       lastTurnModel = { path: candidate.path, model: candidate.configuration.model };
       pendingModelSwitch = null;
-      if (candidate.activity !== previousActivity) candidate.before = null;
       message(candidate.before ? '正在采样，等待回复结束…' : candidate.switchFrom
         ? '切换后首轮缺少发送前读数，无法比较。'
         : '本轮缺少发送前读数，回复后将刷新额度。');
       candidate.timer = setTimeout(guarded(() => {
         if (turn !== candidate || candidate.finished) return;
+        void recordRecentMessage(account, candidate, { status: 'no-reply' });
         clearTurn();
         message('未确认回复结束，本轮已跳过。');
         refresh();
@@ -1294,6 +1325,7 @@
     if (event.key === settingsKey) applySettings(settings());
     if (event.key === account.historyKey && stats.open) renderStats();
     if (event.key === account.activityKey && turn?.started && event.newValue !== JSON.stringify(turn.token)) {
+      void recordRecentMessage(account, turn, { status: 'overlap' });
       clearTurn();
       message('检测到另一标签页发送，本轮已跳过。');
     }
