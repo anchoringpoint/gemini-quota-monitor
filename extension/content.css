@@ -131,6 +131,7 @@
 #gemini-quota-monitor table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 #gemini-quota-monitor th, #gemini-quota-monitor td { border-top: 1px solid var(--gqm-border); padding: 3px 4px; text-align: right; }
 #gemini-quota-monitor th:first-child { text-align: left; }
+#gemini-quota-monitor .gqm-average { display: block; white-space: nowrap; }
 #gemini-quota-monitor .gqm-estimate { display: block; font-size: 10px; color: var(--gqm-muted); white-space: nowrap; }
 #gemini-quota-monitor .gqm-switch-log { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--gqm-border); }
 #gemini-quota-monitor .gqm-switch-log ol { list-style: none; max-height: 160px; overflow: auto; margin: 3px 0 0; padding: 0; }

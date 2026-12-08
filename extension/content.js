@@ -22,6 +22,7 @@
   const day = 1440 * minute;
   const turnHistoryLimit = 500;
   const switchHistoryLimit = 30;
+  const messageHistoryLimit = 50;
   const quotaPrefix = 'gqm:quota:';
   const syncSettingsKey = 'gqm:settings';
   const syncPositionKey = 'gqm:position';
@@ -97,6 +98,7 @@
       cacheKey: `gemini_quota_cache_v3${suffix}`,
       quotaKey: `${quotaPrefix}${account}`,
       historyKey: `gemini_quota_samples_v1${suffix}`,
+      messageLogKey: `gqm:message-log:${account}`,
       activityKey: `gemini_quota_activity_v1${suffix}`,
     };
   }
@@ -601,9 +603,9 @@
   const stats = element('details', 'gqm-stats');
   const sampleState = element('div', 'gqm-sample-state');
   const switchLog = element('section', 'gqm-switch-log');
-  switchLog.hidden = true;
+  const switchState = element('div', 'gqm-sample-state');
   const switchList = element('ol', '');
-  switchLog.append(element('strong', '', '切换后首轮'), switchList);
+  switchLog.append(element('strong', '', '切换后首轮'), switchState, switchList);
   const tableScroll = element('div', 'gqm-table-scroll');
   const table = element('table');
   table.hidden = true;
@@ -700,6 +702,7 @@
       const values = group.map((sample) => sample[field]).filter(Number.isFinite);
       return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
     }
+    const quota = (label, value) => element('span', 'gqm-average', `${label} ${value === null ? '—' : `${format.format(value)}%`}`);
     const rows = [];
     for (const [label, group] of [...groups].sort(([left], [right]) => left.localeCompare(right, 'zh'))) {
       const row = document.createElement('tr');
@@ -713,9 +716,9 @@
         const used = !fallback ? percentage(latest?.[`${field}Pct`]) : null;
         return rate > 0 && used !== null ? [Math.floor((100 - used) / rate)] : [];
       });
-      const mean = current ?? weekly;
-      const cost = element('td', '', mean === null ? '—' : `${format.format(mean)}% / 轮`);
-      cost.title = `5h ${current === null ? '—' : format.format(current)} pp · 周 ${weekly === null ? '—' : format.format(weekly)} pp`;
+      const cost = element('td', '');
+      cost.append(quota('5h', current), quota('周', weekly));
+      cost.title = '每轮平均额度增量，单位为百分点';
       if (estimates.length) cost.append(element('small', 'gqm-estimate', `约剩 ${Math.min(...estimates)} 轮`));
       row.append(cost);
       row.append(element('td', '', String(group.length)));
@@ -725,9 +728,10 @@
     table.hidden = !rows.length;
     const switches = samples.filter((sample) => sample.switchFrom).slice(-switchHistoryLimit).reverse();
     const increment = (value) => Number.isFinite(value) ? `+${format.format(value)} 个百分点` : '—';
+    const mode = (name) => name === '自动' ? '自动模式' : name;
     switchList.replaceChildren(...switches.map((sample) => {
       const item = element('li', '');
-      const model = `${sample.switchFrom} → ${sample.model}`;
+      const model = `${mode(sample.switchFrom)} → ${mode(sample.model)}`;
       const timing = sample.baselineBeforeSwitch ? ' · 基线早于切换' : '';
       item.append(element('span', '', model),
         element('small', '', `5h ${increment(sample.current)} · 周 ${increment(sample.weekly)}${timing}`));
@@ -739,8 +743,12 @@
       item.title = Number.isFinite(sample.sampledAt) ? `${dateClock.format(sample.sampledAt)} · ${note}` : note;
       return item;
     }));
-    switchLog.hidden = !switches.length;
-    sampleState.textContent = sampleMessage || (rows.length ? '以可估算的较紧额度为准' : '发送消息后自动采样。');
+    switchState.hidden = switches.length > 0;
+    switchList.hidden = !switches.length;
+    switchState.textContent = !preferences.enabled || !preferences.afterSend
+      ? '开启自动刷新和发消息后同步即可采样。'
+      : '暂无有效记录。在同一对话切换模型后发送一条消息，回复完成后记录首轮增量。';
+    sampleState.textContent = sampleMessage || (rows.length ? '平均消耗以百分点计 · 剩余轮数按较紧额度估算' : '发送消息后自动采样。');
     alignDetail();
   }
 
@@ -981,7 +989,7 @@
   }
 
   function trackableModel(model) {
-    return model && model !== '自动' && model !== '未识别';
+    return Boolean(model && model !== '未识别');
   }
 
   function loadedContextSize() {
@@ -1003,6 +1011,41 @@
     return { previousTurns, previousChars };
   }
 
+  function excerpt(value, limit) {
+    const characters = [...(value || '').replace(/\s+/g, ' ').trim().slice(0, limit * 2)];
+    return characters.length <= limit ? characters.join('') : characters.slice(0, limit - 1).join('') + '…';
+  }
+
+  function chatTitle() {
+    const path = location.pathname.replace(/\/$/, '');
+    const link = [...document.querySelectorAll('a[href*="/app/"]')].find((node) =>
+      node.origin === location.origin && node.pathname.replace(/\/$/, '') === path && !node.closest('#gemini-quota-monitor'));
+    const listing = link?.querySelector('.conversation-title, [data-test-id="conversation-title"]');
+    const title = listing?.textContent || link?.getAttribute('title') || link?.textContent || document.title;
+    return /^(?:Google\s+)?Gemini$/i.test(title.trim()) ? '' : excerpt(title, 80);
+  }
+
+  function recordRecentMessage(scope, candidate, delta) {
+    const key = scope.messageLogKey;
+    return navigator.locks.request(key, async () => {
+      if (!alive()) return;
+      const stored = (await chrome.storage.local.get(key))[key];
+      if (!alive()) return;
+      const records = Array.isArray(stored) ? stored : [];
+      if (delta) {
+        const row = records.find(({ id }) => id === candidate.token);
+        if (!row) return;
+        Object.assign(row, delta);
+      } else {
+        records.push({
+          id: candidate.token, sentAt: candidate.sentAt, title: candidate.title, summary: candidate.summary,
+          ...candidate.configuration, current: null, weekly: null,
+        });
+      }
+      await chrome.storage.local.set({ [key]: records.slice(-messageHistoryLimit) });
+    }).catch(() => { /* Quota samples can still be recorded if local storage is full. */ });
+  }
+
   function startTurn(editor) {
     syncAccount();
     if (!preferences.enabled || !preferences.afterSend || host.hidden) return;
@@ -1019,6 +1062,8 @@
     const candidate = {
       path,
       configuration: configurationAtSend,
+      summary: excerpt(editor?.value || editor?.innerText, 80),
+      title: chatTitle(),
       switchFrom: switched ? previousModel : '',
       contextSize: switched ? loadedContextSize() : null,
       baselineBeforeSwitch: Boolean(selection && baseline?.started < selection.at),
@@ -1071,6 +1116,8 @@
             ? samples.slice(0, -turnHistoryLimit).filter((sample) => sample?.switchFrom).slice(-earlierSwitchesToKeep)
             : [];
           save(scope.historyKey, [...earlierSwitches, ...recent]);
+          const title = location.pathname === candidate.path && chatTitle();
+          void recordRecentMessage(scope, candidate, { current, weekly, ...(title && { title }) });
           clearTurn();
           message('');
         });
@@ -1106,10 +1153,16 @@
       clearTimeout(candidate.timer);
       candidate.started = true;
       candidate.token = token;
+      candidate.sentAt = Date.now();
+      if (newQuery) candidate.summary ||= excerpt(query.innerText, 80);
+      candidate.title ||= chatTitle();
+      void recordRecentMessage(account, candidate);
       lastTurnModel = { path: candidate.path, model: candidate.configuration.model };
       pendingModelSwitch = null;
       if (candidate.activity !== previousActivity) candidate.before = null;
-      message(candidate.before ? '正在采样，等待回复结束…' : '本轮缺少发送前读数，回复后将刷新额度。');
+      message(candidate.before ? '正在采样，等待回复结束…' : candidate.switchFrom
+        ? '切换后首轮缺少发送前读数，无法比较。'
+        : '本轮缺少发送前读数，回复后将刷新额度。');
       candidate.timer = setTimeout(guarded(() => {
         if (turn !== candidate || candidate.finished) return;
         clearTurn();

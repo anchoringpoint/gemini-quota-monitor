@@ -12,6 +12,12 @@ const copyInfo = document.getElementById('copy-info');
 const diagnosticText = document.getElementById('diagnostic-text');
 const chart = document.getElementById('chart');
 const chartAccount = document.getElementById('chart-account');
+const messageHistory = document.getElementById('message-history');
+const messageLimit = document.getElementById('message-limit');
+const messageStatus = document.getElementById('message-status');
+const messageItems = document.getElementById('message-items');
+const messageLimitKey = 'gqm:message-limit';
+const messageTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const settingsKey = 'gqm:settings';
 const badgeKey = 'gqm:badge-enabled';
 const modelLockKey = 'gqm:model-lock';
@@ -68,6 +74,45 @@ async function drawChart() {
   chart.replaceChildren(svg);
 }
 
+async function drawRecentMessages() {
+  if (!messageHistory.open) return;
+  const account = state?.account;
+  if (!account) {
+    messageStatus.textContent = '打开 Gemini 对话页后查看当前账号的记录。';
+    messageItems.replaceChildren();
+    return;
+  }
+  const key = `gqm:message-log:${account}`;
+  const records = (await chrome.storage.local.get(key))[key] || [];
+  if (state?.account !== account || !messageHistory.open) return;
+  messageStatus.textContent = records.length ? '摘要为消息开头 · 仅保存在本机'
+    : '暂无记录。发送消息后会自动记录。';
+  const increment = (value) => Number.isFinite(value) ? `+${value} pp` : '—';
+  messageItems.replaceChildren(...records.slice(-Number(messageLimit.value)).reverse().map((record) => {
+    const item = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = record.title || '未命名会话';
+    const summary = document.createElement('div');
+    summary.textContent = record.summary || '无可读文本';
+    const usage = document.createElement('div');
+    usage.className = 'muted';
+    usage.textContent = `5h ${increment(record.current)} · 周 ${increment(record.weekly)}`;
+    usage.title = 'pp 表示百分点。— 表示尚未取得有效读数。';
+    const detail = document.createElement('div');
+    detail.className = 'muted';
+    const time = Number.isFinite(record.sentAt) ? ` · ${messageTime.format(record.sentAt)}` : '';
+    detail.textContent = `${record.model} · ${record.effort}${time}`;
+    item.append(title, summary, usage, detail);
+    return item;
+  }));
+}
+
+messageHistory.addEventListener('toggle', () => { void drawRecentMessages(); });
+messageLimit.addEventListener('change', () => {
+  void chrome.storage.local.set({ [messageLimitKey]: messageLimit.value });
+  void drawRecentMessages();
+});
+
 async function showSettings() {
   const values = await chrome.storage.sync.get([settingsKey, badgeKey]);
   const prefs = values[settingsKey] || state || {};
@@ -93,6 +138,9 @@ async function initialize() {
   let next = await send('state');
   if (!next && await chrome.runtime.sendMessage({ type: 'gqm:attach', tabId }).catch(() => false)) next = await send('state');
   showState(next);
+  const limit = (await chrome.storage.local.get(messageLimitKey))[messageLimitKey];
+  if (['10', '20', '30', '50'].includes(limit)) messageLimit.value = limit;
+  void drawRecentMessages();
   await Promise.all([drawChart(), showSettings(), showModelDefaults()]);
 }
 
@@ -162,6 +210,7 @@ copyInfo.addEventListener('click', async () => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[modelCatalogKey] || area === 'sync' && changes[modelLockKey]) void showModelDefaults();
   if (area === 'local' && Object.keys(changes).some((key) => key.startsWith('gqm:quota:'))) void drawChart();
+  if (area === 'local' && changes[`gqm:message-log:${state?.account}`]) void drawRecentMessages();
   if (area === 'sync') void showSettings();
 });
 void initialize().catch(() => showState(null));

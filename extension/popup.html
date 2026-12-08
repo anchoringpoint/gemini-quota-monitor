@@ -30,6 +30,10 @@
     .release-info { margin-top: 8px; }
     #release-notice { color: light-dark(#356d56, #abd7c4); text-decoration: none; }
     #release-notice:hover { text-decoration: underline; }
+    #message-history summary { cursor: pointer; font-weight: 650; }
+    #message-history .line { margin-top: 5px; }
+    #message-items { list-style: none; margin: 6px 0 0; padding: 0; max-height: 190px; overflow: auto; overflow-wrap: anywhere; }
+    #message-items li { padding: 5px 2px; border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, Canvas); }
   </style>
 </head>
 <body>
@@ -41,6 +45,17 @@
       <div class="line"><strong>近 7 天消耗</strong><span class="muted" id="chart-account"></span></div>
       <div id="chart"></div>
       <div class="muted">每周额度变化 · 单位为百分点</div>
+    </section>
+    <section aria-label="最近消息">
+      <details id="message-history">
+        <summary>最近消息用量</summary>
+        <label class="line"><span>显示条数</span><select id="message-limit">
+          <option value="10">10 条</option><option value="20" selected>20 条</option>
+          <option value="30">30 条</option><option value="50">50 条</option>
+        </select></label>
+        <p class="muted" id="message-status"></p>
+        <ol id="message-items"></ol>
+      </details>
     </section>
     <section aria-label="自动刷新">
       <label class="line"><span>自动刷新</span><input id="enabled" type="checkbox" disabled></label>
