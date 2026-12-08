@@ -1046,11 +1046,17 @@
         if (!row) return;
         Object.assign(row, delta);
       } else {
+        const before = candidate.before;
+        const reset = before && resetTime(before.currentReset, before.timestamp, true);
+        const currentResetAt = reset && +reset > candidate.sentAt ? +reset : null;
+        const previous = currentResetAt && records.findLast((record) => record.currentResetAt === currentResetAt);
+        const windowTurn = currentResetAt ? (previous?.windowTurn || 0) + 1 : null;
         records.push({
           id: candidate.token, sentAt: candidate.sentAt, title: candidate.title, summary: candidate.summary,
           ...candidate.configuration, current: null, weekly: null,
           ...candidate.contextSize, promptChars: candidate.promptChars,
           switchFrom: candidate.switchFrom, baselineBeforeSwitch: candidate.baselineBeforeSwitch,
+          currentResetAt, windowTurn,
           status: candidate.before ? 'pending' : 'no-baseline',
         });
       }
@@ -1134,14 +1140,16 @@
           const title = location.pathname === candidate.path && chatTitle();
           const measurement = (field, value) => {
             const beforePct = percentage(candidate.before[`${field}Pct`]);
-            const capped = percentage(after[`${field}Pct`]) === 100;
+            const afterPct = percentage(after[`${field}Pct`]);
             return {
               [field]: beforePct === 100 ? null : value,
-              [`${field}Bound`]: beforePct === 100 ? 'full' : capped && value > 0 ? 'lower' : '',
+              [`${field}Bound`]: beforePct === 100 ? 'full' : afterPct === 100 && value > 0 ? 'lower' : '',
+              [`${field}Reading`]: value === null ? null : [beforePct, afterPct],
             };
           };
           void recordRecentMessage(scope, candidate, {
             ...measurement('current', current), ...measurement('weekly', weekly),
+            sampleDelayMs: Math.max(0, after.timestamp - candidate.finishedAt),
             status: 'measured', ...(title && { title }),
           });
           clearTurn();
@@ -1207,6 +1215,7 @@
     if (!candidate.started || generating || !(wasGenerating || (newReply && visible(completedSelector, newReply)))) return;
     clearTimeout(candidate.timer);
     candidate.finished = true;
+    candidate.finishedAt = Date.now();
     if (!candidate.before) {
       clearTurn();
       refresh();

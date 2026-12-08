@@ -121,6 +121,20 @@ async function drawRecentMessages() {
     const time = Number.isFinite(record.sentAt) ? ` · ${messageTime.format(record.sentAt)}` : '';
     detail.textContent = `${record.model} · ${record.effort}${time}`;
     item.append(title, summary, usage, detail);
+    const timing = [];
+    if (Array.isArray(record.currentReading)) timing.push(`5h 已用 ${record.currentReading.join('% → ')}%`);
+    if (Number.isFinite(record.windowTurn)) timing.push(`窗口内本机第 ${record.windowTurn} 轮`);
+    if (Number.isFinite(record.currentResetAt) && Number.isFinite(record.sentAt)) {
+      const minutes = Math.ceil((record.currentResetAt - record.sentAt) / 60000);
+      timing.push(`发出时距重置 ${minutes} 分钟`);
+    }
+    if (Number.isFinite(record.sampleDelayMs)) timing.push(`回复后 ${Math.round(record.sampleDelayMs / 1000)} 秒取样`);
+    if (timing.length) {
+      const sample = document.createElement('div');
+      sample.className = 'muted';
+      sample.textContent = timing.join(' · ');
+      item.append(sample);
+    }
     const observations = [];
     if (record.switchFrom) observations.push(`切换首轮：${record.switchFrom} → ${record.model}${record.baselineBeforeSwitch ? '（基线早于切换）' : ''}`);
     if (Number.isFinite(record.previousChars)) {
