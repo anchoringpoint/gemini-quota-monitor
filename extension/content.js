@@ -231,6 +231,11 @@
     return names[match[0].toLowerCase()] || match[0][0];
   }
 
+  function controlEffort(control) {
+    const level = controlLabel(control).match(/(?:^|[\s:：·(（])((?:低|中|高)(?:强度|強度|档|檔)?|最低|标准|標準|扩展|延伸|深度|Minimal|Low|Medium|High|Standard|Extended|Deep)(?=$|[\s·)）])/i)?.[1];
+    return level === '最低' ? level : effortName(level || '');
+  }
+
   let chosenEffort;
 
   function modelControl(editor) {
@@ -245,15 +250,16 @@
       .find((button) => !button.closest(pickerMenu) && button.getClientRects().length && getComputedStyle(button).visibility === 'visible');
   }
 
-  function configuration(editor) {
+  function configuration(editor, { observedOnly = false } = {}) {
     const control = modelControl(editor);
     const label = controlLabel(control);
     const model = modelName(label) || optionModel(control) || catalog.find((name) => label.toLowerCase().includes(name.toLowerCase())) || '未识别';
-    const explicitEffort = effortName(controlLabel(effortControl())) || effortName(label);
+    const explicitEffort = controlEffort(effortControl()) || controlEffort(control);
     const remembered = chosenEffort?.model === modelKey(model) && chosenEffort.path === location.pathname ? chosenEffort.effort : '';
     const liveEffort = model === '自动' || model === '未识别' ? '' : selectedMenuEffort();
     if (liveEffort) chosenEffort = { model: modelKey(model), effort: liveEffort, path: location.pathname };
-    const effort = model === '自动' ? '自动' : liveEffort || explicitEffort || remembered || '未识别';
+    const observedEffort = liveEffort || explicitEffort;
+    const effort = model === '自动' ? '自动' : observedEffort || (!observedOnly && remembered) || '未识别';
     return { model, effort };
   }
 
@@ -283,8 +289,9 @@
 
   function optionEffort(node) {
     for (const label of [node.getAttribute('aria-label') || '', ...(node.innerText || '').split('\n')]) {
-      const line = label.trim().replace(/^(?:[✓✔]|check(?:_small|_circle)?\b|done\b)\s*/i, '');
-      const level = line.match(/^(?:低|中|高)(?=$|[\s·（(]|强度|強度|档|檔|快速|深度适中|超级详尽)|^(?:Low|Medium|High)\b/i)?.[0];
+      const line = label.trim().replace(/^(?:[✓✔]|check(?:_small|_circle)?\b|done\b)\s*/i, '')
+        .replace(/^(?:思考(?:等级|等級|级别|級別|强度|強度|层级|層級|程度)|Thinking (?:level|effort))\s*[:：]?\s*/i, '');
+      const level = line.match(/^(?:低|中|高)(?=$|[\s·（(：:]|强度|強度|档|檔|快速|深度适中|超级详尽)|^(?:Low|Medium|High)(?=$|[\s·(:])/i)?.[0];
       if (level) return effortName(level);
     }
     return '';
@@ -312,7 +319,8 @@
 
   function optionsIn(menus) {
     const candidates = menus.flatMap((node) => [...node.querySelectorAll(menuOption)]);
-    return [...new Set(candidates)].filter((node) => !node.disabled && node.getAttribute('aria-disabled') !== 'true' && node.getClientRects().length);
+    return [...new Set(candidates)].filter((node) => !node.disabled && node.getAttribute('aria-disabled') !== 'true' &&
+      node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
   }
 
   function rememberModels(names) {
@@ -332,36 +340,34 @@
     return null;
   }
 
-  async function openPicker(control, active, parentMenus = []) {
+  async function openPicker(control, active, ready) {
     if (!control || !active()) return [];
     const own = ownedMenus(control);
-    if (own.length) return own;
     const previous = visibleMenus();
-    if (previous.some((menu) => !parentMenus.includes(menu))) return [];
-    control.click();
+    if (!own.length && previous.length) return [];
+    const menus = () => [...new Set([...ownedMenus(control), ...visibleMenus().filter((node) => !previous.includes(node))])];
+    if (!own.length && control.getAttribute('aria-expanded') !== 'true') control.click();
     return (await waitForModel(() => {
-      const menus = [...new Set([...ownedMenus(control), ...visibleMenus().filter((node) => !previous.includes(node))])];
-      return optionsIn(menus).length ? menus : null;
-    }, active)) || [];
+      const current = menus();
+      return ready(current) ? current : null;
+    }, active)) || menus();
   }
 
   function thinkingTrigger(menus) {
-    return optionsIn(menus).find((node) => /^(?:思考(?:等级|等級|强度|強度|层级|層級|程度)|Thinking (?:level|effort))(?:\s|[:：]|$)/i.test(controlLabel(node)));
+    return optionsIn(menus).find((node) => /^(?:思考(?:等级|等級|级别|級別|强度|強度|层级|層級|程度)|Thinking (?:level|effort))(?:\s|[:：]|$)/i.test(controlLabel(node)));
   }
 
-  async function openThinkingMenu(trigger, menus, active) {
+  async function openThinkingMenu(trigger, menus, active, ready) {
     const previous = visibleMenus();
     const choices = () => [...new Set([...menus, ...ownedMenus(trigger), ...visibleMenus().filter((menu) => !previous.includes(menu))])]
       .filter((menu) => menu.isConnected && menu.getClientRects().length && getComputedStyle(menu).visibility === 'visible');
-    const ready = () => choices().find((menu) => optionsIn([menu]).some(optionEffort));
-    trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', view: window }));
-    trigger.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse', view: window }));
-    trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, view: window }));
+    const loaded = () => ready(choices());
     trigger.dispatchEvent(new MouseEvent('mouseenter', { view: window }));
-    if (await waitForModel(ready, active)) return choices();
-    if (!active()) return [];
+    if (await waitForModel(loaded, active)) return choices();
+    if (!active() || !trigger.isConnected || trigger.getAttribute('aria-expanded') === 'true' ||
+      optionsIn(choices()).some(optionEffort)) return [];
     trigger.click();
-    return await waitForModel(ready, active) ? choices() : [];
+    return await waitForModel(loaded, active) ? choices() : [];
   }
 
   function requestModelLock() {
@@ -371,66 +377,50 @@
     const target = modelLock;
     const active = () => alive() && run === modelRun && initialPath === location.pathname;
     const editor = () => visible(editorSelector);
+    const targetModel = modelKey(target.model);
+    const matchesModel = () => modelKey(configuration(editor()).model) === targetModel;
     const matches = () => {
-      const selected = configuration(editor());
-      return modelKey(selected.model) === modelKey(target.model) && (!target.effort || selected.effort === target.effort);
+      const selected = configuration(editor(), { observedOnly: true });
+      return modelKey(selected.model) === targetModel && (!target.effort || selected.effort === target.effort);
     };
+    const modelOption = (menus) => optionsIn(menus).find((node) => modelKey(optionModel(node)) === targetModel);
+    const effortOption = (menus) => optionsIn(menus).find((node) => optionEffort(node) === target.effort);
     void (async () => {
       await pause(220);
-      for (let attempt = 0; attempt < 3 && active() && !matches(); attempt++) {
-        const picker = await waitForModel(() => modelControl(editor()), active);
-        if (!picker || !active() || visible(stopSelector)) return;
-        const current = configuration(editor());
-        if (modelKey(current.model) !== modelKey(target.model)) {
-          const menus = await openPicker(picker, active);
-          if (!active()) return;
-          const choices = optionsIn(menus);
-          rememberModels(choices.map(optionModel));
-          const model = choices.find((node) => modelKey(optionModel(node)) === modelKey(target.model));
-          if (!model) {
-            if (menus.length && picker.getAttribute('aria-expanded') === 'true') picker.click();
-            await pause(180);
-            continue;
-          }
-          model.click();
-          await waitForModel(() => matches() || optionsIn(visibleMenus()).some(optionEffort), active);
-          if (!target.effort && active() && matches()) {
-            await pause(350);
-            if (active() && ownedMenus(picker).some((menu) => optionsIn([menu]).some(optionEffort))) picker.click();
-            return;
-          }
-        }
-        if (!active() || matches()) return;
-        if (!target.effort) { await pause(180); continue; }
-        const currentPicker = modelControl(editor());
-        const effortPicker = effortControl() || currentPicker;
-        const visibleBefore = visibleMenus();
-        let menus = visibleBefore.some((menu) => optionsIn([menu]).some(optionEffort)) ? visibleBefore : await openPicker(effortPicker, active);
+      const picker = await waitForModel(() => modelControl(editor()), active);
+      if (!picker || !active() || visible(stopSelector) || matches() || visibleMenus().length) return;
+      if (!matchesModel()) {
+        const menus = await openPicker(picker, active, modelOption);
         if (!active()) return;
-        if (!optionsIn(menus).some(optionEffort)) {
-          const trigger = thinkingTrigger(menus);
-          if (trigger) {
-            const submenu = await openThinkingMenu(trigger, menus, active);
-            if (submenu.length) menus = submenu;
-          } else {
-            const row = optionsIn(menus).find((node) => modelKey(optionModel(node)) === modelKey(target.model));
-            if (row) {
-              const submenu = await openPicker(row, active, menus);
-              menus = [...menus, ...submenu];
-            }
-          }
-        }
-        const choice = optionsIn(menus).find((node) => optionEffort(node) === target.effort);
-        if (!active()) return;
-        if (choice) {
-          choice.click();
-          if (await waitForModel(() => !choice.getClientRects().length || choice.getAttribute('aria-checked') === 'true' ||
-            choice.getAttribute('aria-selected') === 'true', active)) {
-            chosenEffort = { model: modelKey(target.model), effort: target.effort, path: initialPath };
-          }
-          if (await waitForModel(matches, active)) return;
-        } else if (menus.length && effortPicker?.getAttribute('aria-expanded') === 'true') effortPicker.click();
-        await pause(180);
+        rememberModels(optionsIn(menus).map(optionModel));
+        const model = modelOption(menus);
+        if (!model) return;
+        model.click();
+        const changed = await waitForModel(() => matchesModel() || effortOption(visibleMenus()), active);
+        if (!changed || !active()) return;
+        if (!target.effort && picker.getAttribute('aria-expanded') === 'true' &&
+          ownedMenus(picker).some((menu) => optionsIn([menu]).some(optionEffort))) picker.click();
+      }
+      if (!target.effort || !active() || matches()) return;
+      const ready = (menus) => effortOption(menus) || thinkingTrigger(menus);
+      let menus = visibleMenus();
+      if (menus.length) {
+        menus = (await waitForModel(() => {
+          const current = visibleMenus();
+          return ready(current) ? current : null;
+        }, active)) || visibleMenus();
+      }
+      if (!menus.length) menus = await openPicker(effortControl() || modelControl(editor()), active, ready);
+      if (!active() || matches()) return;
+      if (!effortOption(menus) && !optionsIn(menus).some(optionEffort)) {
+        const trigger = thinkingTrigger(menus) || modelOption(menus);
+        if (trigger) menus = await openThinkingMenu(trigger, menus, active, effortOption);
+      }
+      const choice = effortOption(menus);
+      if (!choice || !active() || matches()) return;
+      choice.click();
+      if (await waitForModel(matches, active)) {
+        chosenEffort = { model: targetModel, effort: target.effort, path: initialPath };
       }
     })().catch(() => { /* A replaced or unsupported Gemini menu can be left to the user. */ });
   }
