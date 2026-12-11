@@ -288,7 +288,8 @@
   }
 
   function optionEffort(node) {
-    for (const label of [node.getAttribute('aria-label') || '', ...(node.innerText || '').split('\n')]) {
+    for (const label of [node.querySelector('gem-menu-item-content .label')?.textContent || '',
+      node.getAttribute('aria-label') || '', ...(node.innerText || '').split('\n')]) {
       const line = label.trim().replace(/^(?:[✓✔]|check(?:_small|_circle)?\b|done\b)\s*/i, '')
         .replace(/^(?:思考(?:等级|等級|级别|級別|强度|強度|层级|層級|程度)|Thinking (?:level|effort))\s*[:：]?\s*/i, '');
       const level = line.match(/^(?:低|中|高)(?=$|[\s·（(：:]|强度|強度|档|檔|快速|深度适中|超级详尽)|^(?:Low|Medium|High)(?=$|[\s·(:])/i)?.[0];
@@ -309,7 +310,8 @@
   }
 
   function visibleMenus() {
-    return [...document.querySelectorAll(pickerMenu)].filter((node) => node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
+    return [...document.querySelectorAll(pickerMenu)].filter((node) => !node.closest('gem-menu[data-visible="false"]') &&
+      node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
   }
 
   function ownedMenus(control) {
@@ -320,6 +322,7 @@
   function optionsIn(menus) {
     const candidates = menus.flatMap((node) => [...node.querySelectorAll(menuOption)]);
     return [...new Set(candidates)].filter((node) => !node.disabled && node.getAttribute('aria-disabled') !== 'true' &&
+      !node.closest('gem-menu[data-visible="false"]') &&
       node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
   }
 
@@ -354,7 +357,8 @@
   }
 
   function thinkingTrigger(menus) {
-    return optionsIn(menus).find((node) => /^(?:思考(?:等级|等級|级别|級別|强度|強度|层级|層級|程度)|Thinking (?:level|effort))(?:\s|[:：]|$)/i.test(controlLabel(node)));
+    return optionsIn(menus).find((node) => node.matches('gem-menu-item[value="thinking_level"]') ||
+      /^(?:思考(?:等级|等級|级别|級別|强度|強度|层级|層級|程度)|Thinking (?:level|effort))(?:\s|[:：]|$)/i.test(controlLabel(node)));
   }
 
   async function openThinkingMenu(trigger, menus, active, ready) {
@@ -362,11 +366,17 @@
     const choices = () => [...new Set([...menus, ...ownedMenus(trigger), ...visibleMenus().filter((menu) => !previous.includes(menu))])]
       .filter((menu) => menu.isConnected && menu.getClientRects().length && getComputedStyle(menu).visibility === 'visible');
     const loaded = () => ready(choices());
-    trigger.dispatchEvent(new MouseEvent('mouseenter', { view: window }));
+    const clickFirst = trigger.matches('gem-menu-item[aria-haspopup="true"]');
+    const hover = () => trigger.dispatchEvent(new MouseEvent('mouseenter', { view: window }));
+    if (!ownedMenus(trigger).length && trigger.getAttribute('aria-expanded') !== 'true') {
+      if (clickFirst) trigger.click();
+      else hover();
+    }
     if (await waitForModel(loaded, active)) return choices();
     if (!active() || !trigger.isConnected || trigger.getAttribute('aria-expanded') === 'true' ||
       optionsIn(choices()).some(optionEffort)) return [];
-    trigger.click();
+    if (clickFirst) hover();
+    else trigger.click();
     return await waitForModel(loaded, active) ? choices() : [];
   }
 
@@ -410,16 +420,33 @@
           return ready(current) ? current : null;
         }, active)) || visibleMenus();
       }
-      if (!menus.length) menus = await openPicker(effortControl() || modelControl(editor()), active, ready);
-      if (!active() || matches()) return;
+      const control = effortControl() || modelControl(editor());
+      if (!menus.length) menus = await openPicker(control, active, ready);
+      if (!active()) return;
       if (!effortOption(menus) && !optionsIn(menus).some(optionEffort)) {
         const trigger = thinkingTrigger(menus) || modelOption(menus);
         if (trigger) menus = await openThinkingMenu(trigger, menus, active, effortOption);
       }
       const choice = effortOption(menus);
-      if (!choice || !active() || matches()) return;
+      if (!active()) return;
+      if (!choice || matches()) {
+        if (control?.getAttribute('aria-expanded') === 'true') control.click();
+        return;
+      }
       choice.click();
-      if (await waitForModel(matches, active)) {
+      let confirmed = await waitForModel(matches, active);
+      if (!confirmed && active() && !visibleMenus().length) {
+        // Gemini can close the menu without showing the level on the composer button.
+        const currentControl = effortControl() || modelControl(editor());
+        const reopened = await openPicker(currentControl, active, ready);
+        if (active()) {
+          const trigger = thinkingTrigger(reopened);
+          if (!effortOption(reopened) && trigger) await openThinkingMenu(trigger, reopened, active, effortOption);
+          confirmed = active() && matches();
+          if (active() && currentControl?.getAttribute('aria-expanded') === 'true') currentControl.click();
+        }
+      }
+      if (confirmed && active()) {
         chosenEffort = { model: targetModel, effort: target.effort, path: initialPath };
       }
     })().catch(() => { /* A replaced or unsupported Gemini menu can be left to the user. */ });
@@ -1235,7 +1262,7 @@
       startTurn(visible(editorSelector));
     }
     const option = event.target.closest?.(menuOption);
-    if (!option?.closest(pickerMenu) || option.matches('button[aria-haspopup]')) return;
+    if (!option?.closest(pickerMenu) || option.matches('[aria-haspopup="true"], [aria-haspopup="menu"], [aria-haspopup="listbox"]')) return;
     const label = controlLabel(option);
     const isEffort = option.matches('[data-test-id*="thinking-"]') || /^(?:低|中|高|标准|標準|扩展|延伸|深度|Low|Medium|High|Standard|Extended|Deep)(?:\s|$|强度|強度)/i.test(label);
     const effort = optionEffort(option) || (isEffort && effortName(label));
