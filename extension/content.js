@@ -334,8 +334,8 @@
     void chrome.storage.local.set({ [modelCatalogKey]: next }).catch(() => {});
   }
 
-  async function waitForModel(check, active) {
-    for (let poll = 0; poll < 7 && active(); poll++) {
+  async function waitForModel(check, active, attempts = 7) {
+    for (let poll = 0; poll < attempts && active(); poll++) {
       const result = check();
       if (result) return result;
       await pause(100);
@@ -372,7 +372,7 @@
       if (clickFirst) trigger.click();
       else hover();
     }
-    if (await waitForModel(loaded, active)) return choices();
+    if (await waitForModel(loaded, active, 12)) return choices();
     if (!active() || !trigger.isConnected || trigger.getAttribute('aria-expanded') === 'true' ||
       optionsIn(choices()).some(optionEffort)) return [];
     if (clickFirst) hover();
@@ -395,23 +395,27 @@
     };
     const modelOption = (menus) => optionsIn(menus).find((node) => modelKey(optionModel(node)) === targetModel);
     const effortOption = (menus) => optionsIn(menus).find((node) => optionEffort(node) === target.effort);
-    void (async () => {
-      await pause(220);
+    const attempt = async () => {
       const picker = await waitForModel(() => modelControl(editor()), active);
-      if (!picker || !active() || visible(stopSelector) || matches() || visibleMenus().length) return;
+      if (!picker || !active() || visible(stopSelector) || visibleMenus().length) return false;
+      if (matches()) return true;
       if (!matchesModel()) {
         const menus = await openPicker(picker, active, modelOption);
         if (!active()) return;
         rememberModels(optionsIn(menus).map(optionModel));
         const model = modelOption(menus);
-        if (!model) return;
+        if (!model) {
+          if (picker.getAttribute('aria-expanded') === 'true') picker.click();
+          return false;
+        }
         model.click();
         const changed = await waitForModel(() => matchesModel() || effortOption(visibleMenus()), active);
         if (!changed || !active()) return;
         if (!target.effort && picker.getAttribute('aria-expanded') === 'true' &&
           ownedMenus(picker).some((menu) => optionsIn([menu]).some(optionEffort))) picker.click();
       }
-      if (!target.effort || !active() || matches()) return;
+      if (!active()) return false;
+      if (!target.effort || matches()) return matchesModel();
       const ready = (menus) => effortOption(menus) || thinkingTrigger(menus);
       let menus = visibleMenus();
       if (menus.length) {
@@ -429,12 +433,14 @@
       }
       const choice = effortOption(menus);
       if (!active()) return;
-      if (!choice || matches()) {
+      if (!choice) {
         if (control?.getAttribute('aria-expanded') === 'true') control.click();
-        return;
+        return false;
       }
-      choice.click();
-      let confirmed = await waitForModel(matches, active);
+      if (!matches()) choice.click();
+      await pause(450);
+      if (!active()) return false;
+      let confirmed = matches();
       if (!confirmed && active() && !visibleMenus().length) {
         // Gemini can close the menu without showing the level on the composer button.
         const currentControl = effortControl() || modelControl(editor());
@@ -446,8 +452,31 @@
           if (active() && currentControl?.getAttribute('aria-expanded') === 'true') currentControl.click();
         }
       }
+      if (active() && control?.getAttribute('aria-expanded') === 'true') control.click();
       if (confirmed && active()) {
         chosenEffort = { model: targetModel, effort: target.effort, path: initialPath };
+      }
+      return confirmed;
+    };
+    void (async () => {
+      await pause(650);
+      let reconciled = false;
+      for (let retry = 0; retry < 3 && active(); retry++) {
+        const applied = await attempt();
+        if (!active() || retry === 2) return;
+        if (!applied) {
+          await pause(400);
+          continue;
+        }
+        if (reconciled || !target.effort) return;
+        reconciled = true;
+        const verifiedControl = modelControl(editor());
+        await pause(1500);
+        if (!active()) return;
+        const currentControl = modelControl(editor());
+        const explicitEffort = controlEffort(effortControl()) || controlEffort(currentControl);
+        if (currentControl === verifiedControl && matchesModel() && (!explicitEffort || explicitEffort === target.effort)) return;
+        chosenEffort = null;
       }
     })().catch(() => { /* A replaced or unsupported Gemini menu can be left to the user. */ });
   }
@@ -1247,7 +1276,10 @@
   listen(document, 'keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.repeat) return;
     const editor = event.target.closest?.(editorSelector);
-    if (editor) startTurn(editor);
+    if (editor) {
+      if (event.isTrusted) modelRun++;
+      startTurn(editor);
+    }
   }, { capture: true });
   listen(document, 'click', (event) => {
     const control = event.target.closest?.('a, button, [role="button"]');
@@ -1259,6 +1291,7 @@
     }
     const button = event.target.closest?.(sendSelector);
     if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
+      if (event.isTrusted) modelRun++;
       startTurn(visible(editorSelector));
     }
     const option = event.target.closest?.(menuOption);
@@ -1288,10 +1321,15 @@
       chosenEffort = null;
     }
   }, { capture: true });
-  listen(document, 'pointerdown', (event) => { if (event.isTrusted) modelRun++; }, { capture: true });
-  listen(document, 'input', (event) => { if (event.isTrusted && event.target.closest?.(editorSelector)) modelRun++; }, { capture: true });
+  function interactsWithPicker(target) {
+    const control = modelControl(visible(editorSelector));
+    return control?.contains(target) || effortControl()?.contains(target) || target.closest?.(pickerMenu);
+  }
+  listen(document, 'pointerdown', (event) => {
+    if (event.isTrusted && interactsWithPicker(event.target)) modelRun++;
+  }, { capture: true });
   listen(document, 'keydown', (event) => {
-    if (event.isTrusted && (event.key === 'Escape' || event.target.closest?.(editorSelector))) modelRun++;
+    if (event.isTrusted && (event.key === 'Escape' || interactsWithPicker(event.target))) modelRun++;
   }, { capture: true });
   function applySettings(next) {
     preferences = next;
