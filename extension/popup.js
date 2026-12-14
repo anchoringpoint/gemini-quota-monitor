@@ -252,7 +252,8 @@ copyInfo.addEventListener('click', async () => {
   const next = await send('state');
   const information = next?.diagnostic;
   const version = chrome.runtime.getManifest().version;
-  const text = [`Gemini 用量监控 ${version}`, `同步诊断：${information?.reason || '此标签页未连接'}`, information?.structure || '无可用文本结构'].join('\n');
+  const text = [`Gemini 用量监控 ${version}`, `同步诊断：${information?.reason || '此标签页未连接'}`,
+    `默认档位：${next?.modelLockStatus || '无本页记录'}`, information?.structure || '无可用文本结构'].join('\n');
   try {
     await navigator.clipboard.writeText(text);
     copyInfo.textContent = '已复制脱敏诊断';

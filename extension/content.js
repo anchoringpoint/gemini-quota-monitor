@@ -265,6 +265,7 @@
 
   let modelLock = { model: '', effort: '' };
   let modelRun = 0;
+  let modelLockStatus = '等待新对话';
   let catalog = [];
   let catalogReady = false;
   let chatUrl = location.pathname;
@@ -298,10 +299,12 @@
     return '';
   }
 
-  function selectedMenuEffort() {
-    const choices = optionsIn(visibleMenus()).filter(optionEffort);
+  function selectedMenuEffort(menus = defaultPickerMenus()) {
+    const choices = optionsIn(menus).filter(optionEffort);
     if (new Set(choices.map(optionEffort)).size < 2) return '';
-    const selected = choices.filter((option) => option.matches('[aria-checked="true"], [aria-selected="true"], [data-selected="true"], .mdc-list-item--selected') ||
+    const checked = choices.filter((option) => option.hasAttribute('aria-checked'));
+    const selected = checked.length ? checked.filter((option) => option.getAttribute('aria-checked') === 'true') :
+      choices.filter((option) => option.matches('[aria-selected="true"], [data-selected="true"], .mdc-list-item--selected') ||
       [...option.querySelectorAll('mat-icon, [data-mat-icon-name]')].some((icon) => icon.getClientRects().length &&
         getComputedStyle(icon).visibility === 'visible' &&
         /^(?:check(?:_small|_circle)?|done|[✓✔])$/i.test(icon.getAttribute('data-mat-icon-name') || icon.textContent.trim())));
@@ -315,8 +318,13 @@
   }
 
   function ownedMenus(control) {
-    const id = control?.getAttribute('aria-controls') || control?.getAttribute('aria-owns');
-    return visibleMenus().filter((node) => node.id === id || (control?.getAttribute('aria-expanded') === 'true' && !id));
+    const ids = (control?.getAttribute('aria-controls') || control?.getAttribute('aria-owns') || '').split(/\s+/).filter(Boolean);
+    return visibleMenus().filter((node) => ids.includes(node.id));
+  }
+
+  function defaultPickerMenus() {
+    const menus = [...ownedMenus(modelControl(visible(editorSelector))), ...ownedMenus(effortControl())];
+    return [...menus, ...ownedMenus(thinkingTrigger(menus))];
   }
 
   function optionsIn(menus) {
@@ -345,11 +353,13 @@
 
   async function openPicker(control, active, ready) {
     if (!control || !active()) return [];
-    const own = ownedMenus(control);
     const previous = visibleMenus();
-    if (!own.length && previous.length) return [];
-    const menus = () => [...new Set([...ownedMenus(control), ...visibleMenus().filter((node) => !previous.includes(node))])];
-    if (!own.length && control.getAttribute('aria-expanded') !== 'true') control.click();
+    const menus = () => {
+      const owned = ownedMenus(control);
+      if (owned.length || control.hasAttribute('aria-controls') || control.hasAttribute('aria-owns')) return owned;
+      return visibleMenus().filter((node) => !previous.includes(node));
+    };
+    if (!menus().length && control.getAttribute('aria-expanded') !== 'true') control.click();
     return (await waitForModel(() => {
       const current = menus();
       return ready(current) ? current : null;
@@ -363,8 +373,10 @@
 
   async function openThinkingMenu(trigger, menus, active, ready) {
     const previous = visibleMenus();
-    const choices = () => [...new Set([...menus, ...ownedMenus(trigger), ...visibleMenus().filter((menu) => !previous.includes(menu))])]
-      .filter((menu) => menu.isConnected && menu.getClientRects().length && getComputedStyle(menu).visibility === 'visible');
+    const choices = () => {
+      if (trigger.hasAttribute('aria-controls') || trigger.hasAttribute('aria-owns')) return ownedMenus(trigger);
+      return visibleMenus().filter((menu) => menus.includes(menu) || !previous.includes(menu));
+    };
     const loaded = () => ready(choices());
     const clickFirst = trigger.matches('gem-menu-item[aria-haspopup="true"]');
     const hover = () => trigger.dispatchEvent(new MouseEvent('mouseenter', { view: window }));
@@ -385,6 +397,7 @@
     if (!modelLock.model || !chatPath.test(initialPath)) return;
     const run = ++modelRun;
     const target = modelLock;
+    modelLockStatus = '等待模型菜单';
     const active = () => alive() && run === modelRun && initialPath === location.pathname;
     const editor = () => visible(editorSelector);
     const targetModel = modelKey(target.model);
@@ -397,8 +410,12 @@
     const effortOption = (menus) => optionsIn(menus).find((node) => optionEffort(node) === target.effort);
     const attempt = async () => {
       const picker = await waitForModel(() => modelControl(editor()), active);
-      if (!picker || !active() || visible(stopSelector) || visibleMenus().length) return false;
-      if (matches()) return true;
+      if (!picker || !active() || visible(stopSelector) || picker.getAttribute('aria-expanded') === 'true' ||
+        effortControl()?.getAttribute('aria-expanded') === 'true') return false;
+      if (matches()) {
+        modelLockStatus = target.effort ? `已确认：${target.effort}` : '已确认默认模型';
+        return true;
+      }
       if (!matchesModel()) {
         const menus = await openPicker(picker, active, modelOption);
         if (!active()) return;
@@ -409,18 +426,22 @@
           return false;
         }
         model.click();
-        const changed = await waitForModel(() => matchesModel() || effortOption(visibleMenus()), active);
+        const changed = await waitForModel(() => matchesModel() || effortOption(defaultPickerMenus()), active);
         if (!changed || !active()) return;
         if (!target.effort && picker.getAttribute('aria-expanded') === 'true' &&
           ownedMenus(picker).some((menu) => optionsIn([menu]).some(optionEffort))) picker.click();
       }
       if (!active()) return false;
-      if (!target.effort || matches()) return matchesModel();
+      if (!target.effort || matches()) {
+        if (!matchesModel()) return false;
+        modelLockStatus = target.effort ? `已确认：${target.effort}` : '已确认默认模型';
+        return true;
+      }
       const ready = (menus) => effortOption(menus) || thinkingTrigger(menus);
-      let menus = visibleMenus();
+      let menus = defaultPickerMenus();
       if (menus.length) {
         menus = (await waitForModel(() => {
-          const current = visibleMenus();
+          const current = defaultPickerMenus();
           return ready(current) ? current : null;
         }, active)) || visibleMenus();
       }
@@ -434,21 +455,24 @@
       const choice = effortOption(menus);
       if (!active()) return;
       if (!choice) {
+        modelLockStatus = '未找到目标思考档位';
         if (control?.getAttribute('aria-expanded') === 'true') control.click();
         return false;
       }
-      if (!matches()) choice.click();
+      if (selectedMenuEffort(menus) !== target.effort) {
+        (choice.querySelector('gem-menu-item-content .label') || choice).click();
+      }
       await pause(450);
       if (!active()) return false;
       let confirmed = matches();
-      if (!confirmed && active() && !visibleMenus().length) {
+      if (!confirmed && active()) {
         // Gemini can close the menu without showing the level on the composer button.
         const currentControl = effortControl() || modelControl(editor());
         const reopened = await openPicker(currentControl, active, ready);
         if (active()) {
           const trigger = thinkingTrigger(reopened);
-          if (!effortOption(reopened) && trigger) await openThinkingMenu(trigger, reopened, active, effortOption);
-          confirmed = active() && matches();
+          const choices = !effortOption(reopened) && trigger ? await openThinkingMenu(trigger, reopened, active, effortOption) : reopened;
+          confirmed = active() && matchesModel() && selectedMenuEffort(choices) === target.effort;
           if (active() && currentControl?.getAttribute('aria-expanded') === 'true') currentControl.click();
         }
       }
@@ -456,6 +480,7 @@
       if (confirmed && active()) {
         chosenEffort = { model: targetModel, effort: target.effort, path: initialPath };
       }
+      modelLockStatus = confirmed ? `已确认：${target.effort}` : 'Gemini 未确认目标思考档位';
       return confirmed;
     };
     void (async () => {
@@ -475,8 +500,8 @@
         if (!active()) return;
         const currentControl = modelControl(editor());
         const explicitEffort = controlEffort(effortControl()) || controlEffort(currentControl);
-        if (currentControl === verifiedControl && matchesModel() && (!explicitEffort || explicitEffort === target.effort)) return;
-        chosenEffort = null;
+        if (currentControl === verifiedControl && matchesModel() && explicitEffort === target.effort) return;
+        if (currentControl !== verifiedControl || explicitEffort && explicitEffort !== target.effort) chosenEffort = null;
       }
     })().catch(() => { /* A replaced or unsupported Gemini menu can be left to the user. */ });
   }
@@ -1284,7 +1309,7 @@
   listen(document, 'click', (event) => {
     const control = event.target.closest?.('a, button, [role="button"]');
     const actionLabel = control && (control.getAttribute('aria-label') || control.innerText || '').trim();
-    const newChat = /^(?:发起新对话|开始新对话|新对话|新建对话|新增對話|開始新對話|New chat|Start a new chat)(?:\s*[（(].*[）)])?$/i.test(actionLabel || '') ||
+    const newChat = /^(?:Gemini\s*[–—-]\s*)?(?:发起新对话|开始新对话|新对话|新建对话|新增對話|開始新對話|New chat|Start a new chat)(?:\s*[（(].*[）)])?$/i.test(actionLabel || '') ||
       control?.matches('[data-test-id="new-chat-button"], [data-test-id="new-conversation-button"]');
     if (event.isTrusted && newChat && freshChatPath.test(location.pathname)) {
       requestModelLock();
@@ -1323,10 +1348,13 @@
   }, { capture: true });
   function interactsWithPicker(target) {
     const control = modelControl(visible(editorSelector));
-    return control?.contains(target) || effortControl()?.contains(target) || target.closest?.(pickerMenu);
+    return control?.contains(target) || effortControl()?.contains(target) ||
+      defaultPickerMenus().some((menu) => menu.contains(target));
   }
   listen(document, 'pointerdown', (event) => {
-    if (event.isTrusted && interactsWithPicker(event.target)) modelRun++;
+    if (!event.isTrusted || !interactsWithPicker(event.target)) return;
+    modelRun++;
+    modelLockStatus = '已交由手动选择';
   }, { capture: true });
   listen(document, 'keydown', (event) => {
     if (event.isTrusted && (event.key === 'Escape' || interactsWithPicker(event.target))) modelRun++;
@@ -1342,7 +1370,8 @@
   }
 
   function popupState() {
-    return { ...preferences, version, account: account.account, status: syncTime.textContent, diagnostic };
+    return { ...preferences, version, account: account.account, status: syncTime.textContent, diagnostic,
+      modelLockStatus: modelLock.model ? modelLockStatus : '未启用' };
   }
 
   function savePosition(value) {
