@@ -205,7 +205,7 @@ async function showModelDefaults() {
   const model = syncValues[modelLockKey]?.model || '';
   const stored = localValues[modelCatalogKey];
   const choices = new Map();
-  for (const name of ['Hydrogen', 'Carbon', 'Neon', ...(Array.isArray(stored) ? stored : []), model]) {
+  for (const name of ['Helium', 'Hydrogen', 'Carbon', 'Neon', ...(Array.isArray(stored) ? stored : []), model]) {
     if (typeof name === 'string' && name.trim() && name.length <= 64 && !choices.has(name.toLowerCase())) choices.set(name.toLowerCase(), name);
   }
   defaultModel.replaceChildren(...[['', '不锁定'], ...[...choices.values()].map((name) => [name, name])].map(([value, label]) => {

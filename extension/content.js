@@ -217,9 +217,9 @@
   }
 
   function modelName(text) {
-    const versioned = text.match(/(?:Gemini\s*)?(\d+(?:\.\d+)?\s+(?:Hydrogen|Neon|Carbon|Flash(?:[- ]Lite)?|Pro))\b/i);
+    const versioned = text.match(/(?:Gemini\s*)?(\d+(?:\.\d+)?\s+(?:Helium|Hydrogen|Neon|Carbon|Flash(?:[- ]Lite)?|Pro))\b/i);
     if (versioned) return versioned[1];
-    const match = text.match(/\b(Hydrogen|Neon|Carbon|Flash[- ]Lite|Flash|Pro|Fast|Thinking|Auto)\b|自动(?:选择)?|自動(?:選擇)?|快速(?:模式)?|思考(?:模式)?/i);
+    const match = text.match(/\b(Helium|Hydrogen|Neon|Carbon|Flash[- ]Lite|Flash|Pro|Fast|Thinking|Auto)\b|自动(?:选择)?|自動(?:選擇)?|快速(?:模式)?|思考(?:模式)?/i);
     if (!match) return '';
     return { fast: '快速', thinking: '思考', auto: '自动', '自動': '自动', '自動選擇': '自动', '自动选择': '自动', '快速模式': '快速', '思考模式': '思考' }[match[0].toLowerCase()] || match[0];
   }
@@ -276,7 +276,7 @@
   }
 
   function modelKey(label) {
-    return label.trim().toLowerCase().replace(/^(?:gemini\s+)?\d+(?:\.\d+)?\s+(?=hydrogen$|neon$|carbon$)/, '');
+    return label.trim().toLowerCase().replace(/^(?:gemini\s+)?\d+(?:\.\d+)?\s+(?=helium$|hydrogen$|neon$|carbon$)/, '');
   }
 
   function optionModel(node) {
@@ -401,12 +401,17 @@
     const active = () => alive() && run === modelRun && initialPath === location.pathname;
     const editor = () => visible(editorSelector);
     const targetModel = modelKey(target.model);
-    const matchesModel = () => modelKey(configuration(editor()).model) === targetModel;
+    const matchesTargetModel = (model) => model === targetModel || (targetModel === 'hydrogen' && model === 'helium');
+    const matchesModel = () => matchesTargetModel(modelKey(configuration(editor()).model));
     const matches = () => {
       const selected = configuration(editor(), { observedOnly: true });
-      return modelKey(selected.model) === targetModel && (!target.effort || selected.effort === target.effort);
+      return matchesTargetModel(modelKey(selected.model)) && (!target.effort || selected.effort === target.effort);
     };
-    const modelOption = (menus) => optionsIn(menus).find((node) => modelKey(optionModel(node)) === targetModel);
+    const modelOption = (menus) => {
+      const options = optionsIn(menus);
+      return options.find((node) => modelKey(optionModel(node)) === targetModel) ||
+        options.find((node) => matchesTargetModel(modelKey(optionModel(node))));
+    };
     const effortOption = (menus) => optionsIn(menus).find((node) => optionEffort(node) === target.effort);
     const attempt = async () => {
       const picker = await waitForModel(() => modelControl(editor()), active);
@@ -478,7 +483,7 @@
       }
       if (active() && control?.getAttribute('aria-expanded') === 'true') control.click();
       if (confirmed && active()) {
-        chosenEffort = { model: targetModel, effort: target.effort, path: initialPath };
+        chosenEffort = { model: modelKey(configuration(editor()).model), effort: target.effort, path: initialPath };
       }
       modelLockStatus = confirmed ? `已确认：${target.effort}` : 'Gemini 未确认目标思考档位';
       return confirmed;
